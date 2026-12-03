@@ -419,6 +419,7 @@ Private Type ONEDRIVE_ACCOUNT_INFO
     clientPath As String
     datPath As String
     dbPath As String
+    walPath As String
     folderPath As String
     globalPath As String
     groupPath As String
@@ -447,11 +448,26 @@ Private Type DirsInfo
     dirUBound As Long
 End Type
 
+Private Type SQLITE_DB_READER
+    dbFileNum As Long
+    walFileNum As Long
+    pageSize As Long
+    usableSize As Long
+    maxVisitPages As Long
+    walOffsets As Collection
+    bPage() As Byte
+    bOvf() As Byte
+End Type
+
 #If Mac Then
     Public Const PATH_SEPARATOR = "/"
 #Else
     Public Const PATH_SEPARATOR = "\"
 #End If
+
+Private Const MAX_TESTED_OD_VERSION As String = "26.212.1029.0006"
+Private Const REPO_ISSUES_URL As String = _
+    "https://github.com/cristianbuse/VBA-FileTools/issues"
 
 Private Const vbErrInvalidProcedureCall        As Long = 5
 Private Const vbErrInternalError               As Long = 51
@@ -2154,47 +2170,55 @@ Private Function GetOneDriveLocalPath(ByVal odWebPath As String _
     ReadODProviders rebuildCache
     For i = 1 To m_providers.pCount
         If StrCompLeft(odWebPath, m_providers.arr(i).webPath, vbTextCompare) = 0 Then
-            collMatches.Add i
-            If Not m_providers.arr(i).isBusiness Then Exit For
-            If m_providers.arr(i).isMain Then
-                mainIndex = m_providers.arr(i).accountIndex
+            If m_providers.arr(i).isBusiness Then
+                collMatches.Add i
+                If m_providers.arr(i).isMain Then
+                    mainIndex = m_providers.arr(i).accountIndex
+                End If
+            ElseIf bestMatch = 0 Then
+                bestMatch = i
+            ElseIf Len(m_providers.arr(i).webPath) _
+                 > Len(m_providers.arr(bestMatch).webPath) Then
+                bestMatch = i 'Personal scopes can be nested; deepest wins
             End If
         End If
     Next i
     '
-    Select Case collMatches.Count
-    Case 0: Exit Function
-    Case 1: bestMatch = collMatches(1)
-    Case Else
-        Dim pos As Long: pos = Len(odWebPath) + 1
-        Dim tempPath As String
-        Dim webPath As String
-        Dim rPart As String
-        Dim localPath As String
-        Dim v As Variant
-        Do
-            pos = InStrRev(odWebPath, "/", pos - 1)
-            tempPath = Left$(odWebPath, pos)
-            For Each v In collMatches
-                With m_providers.arr(v)
-                    rPart = Mid$(tempPath, Len(.webPath) + 1)
-                    localPath = BuildPath(.mountPoint, rPart)
-                    If IsFolder(localPath) Then
-                        If bestMatch = 0 Or .isMain Then
-                            bestMatch = v
-                        Else
-                            If IsBetterMatch(m_providers.arr(bestMatch) _
-                                           , m_providers.arr(v) _
-                                           , mainIndex _
-                                           , localPath) Then
+    If bestMatch = 0 Then
+        Select Case collMatches.Count
+        Case 0: Exit Function
+        Case 1: bestMatch = collMatches(1)
+        Case Else
+            Dim pos As Long: pos = Len(odWebPath) + 1
+            Dim tempPath As String
+            Dim webPath As String
+            Dim rPart As String
+            Dim localPath As String
+            Dim v As Variant
+            Do
+                pos = InStrRev(odWebPath, "/", pos - 1)
+                tempPath = Left$(odWebPath, pos)
+                For Each v In collMatches
+                    With m_providers.arr(v)
+                        rPart = Mid$(tempPath, Len(.webPath) + 1)
+                        localPath = BuildPath(.mountPoint, rPart)
+                        If IsFolder(localPath) Then
+                            If bestMatch = 0 Or .isMain Then
                                 bestMatch = v
+                            Else
+                                If IsBetterMatch(m_providers.arr(bestMatch) _
+                                               , m_providers.arr(v) _
+                                               , mainIndex _
+                                               , localPath) Then
+                                    bestMatch = v
+                                End If
                             End If
                         End If
-                    End If
-                End With
-            Next v
-        Loop Until bestMatch > 0
-    End Select
+                    End With
+                Next v
+            Loop Until bestMatch > 0
+        End Select
+    End If
     With m_providers.arr(bestMatch)
         rPart = Mid$(odWebPath, Len(.webPath) + 1)
         GetOneDriveLocalPath = BuildPath(.mountPoint, rPart)
@@ -2203,6 +2227,10 @@ End Function
 Private Function StrCompLeft(ByRef s1 As String _
                            , ByRef s2 As String _
                            , ByVal compareMethod As VbCompareMethod) As Long
+    If LenB(s1) = 0 Or LenB(s2) = 0 Then
+        StrCompLeft = -CLng(LenB(s1) = 0) + CLng(LenB(s2) = 0)
+        Exit Function
+    End If
     If Len(s1) > Len(s2) Then
         StrCompLeft = StrComp(Left$(s1, Len(s2)), s2, compareMethod)
     Else
@@ -2266,6 +2294,7 @@ Private Sub ReadODProviders(ByVal rebuildCache As Boolean)
     Dim accountsInfo As ONEDRIVE_ACCOUNTS_INFO
     Dim fileName As String
     Static collTrackedFiles As Collection
+    Static collOptionalFiles As Collection
     Const oneSecond As Date = 1 / 86400
     '
     If Not rebuildCache And m_providers.isSet Then
@@ -2279,6 +2308,18 @@ Private Sub ReadODProviders(ByVal rebuildCache As Boolean)
                 Exit For
             End If
         Next v
+        If Not rebuildCache And Not collOptionalFiles Is Nothing Then
+            For Each v In collOptionalFiles
+                Err.Clear
+                If IsFile(CStr(v)) Then
+                    If FileDateTime(v) > m_providers.lastCacheUpdate _
+                    Or Err.Number <> 0 Then
+                        rebuildCache = True
+                        Exit For
+                    End If
+                End If
+            Next v
+        End If
         On Error GoTo 0
         If Not rebuildCache Then
             m_providers.lastCacheUpdate = Now()
@@ -2286,6 +2327,7 @@ Private Sub ReadODProviders(ByVal rebuildCache As Boolean)
         End If
     End If
     '
+    On Error GoTo ErrorHandler
     m_providers.pCount = 0
     m_providers.isSet = False
     '
@@ -2300,6 +2342,7 @@ Private Sub ReadODProviders(ByVal rebuildCache As Boolean)
                 collFiles.Add .iniPath
                 collFiles.Add .datPath
                 collFiles.Add .dbPath
+                collFiles.Add .walPath
                 collFiles.Add .clientPath
                 collFiles.Add .globalPath
                 If .isPersonal Then
@@ -2361,12 +2404,17 @@ Private Sub ReadODProviders(ByVal rebuildCache As Boolean)
         Next j
     Next i
     Set collTrackedFiles = New Collection
+    Set collOptionalFiles = New Collection
     For i = 1 To accountsInfo.pCount
         With accountsInfo.arr(i)
             If .isValid Then
                 If .isPersonal Then
                     AddPersonalProviders accountsInfo.arr(i)
-                    collTrackedFiles.Add .groupPath
+                    If IsFile(.groupPath) Then
+                        collTrackedFiles.Add .groupPath
+                    Else
+                        collOptionalFiles.Add .groupPath
+                    End If
                 Else
                     AddBusinessProviders accountsInfo.arr(i)
                     fileName = Dir(Replace(.clientPath, ".ini", "_*.ini"))
@@ -2379,6 +2427,11 @@ Private Sub ReadODProviders(ByVal rebuildCache As Boolean)
                     collTrackedFiles.Add .datPath
                 Else
                     collTrackedFiles.Add .dbPath
+                    If IsFile(.walPath) Then
+                        collTrackedFiles.Add .walPath
+                    Else
+                        collOptionalFiles.Add .walPath
+                    End If
                 End If
                 collTrackedFiles.Add .clientPath
                 collTrackedFiles.Add .globalPath
@@ -2393,7 +2446,7 @@ Private Sub ReadODProviders(ByVal rebuildCache As Boolean)
                     On Error Resume Next
                     .syncDir = collSyncIDToDir(.syncID)
                     .mountPoint = Replace(.mountPoint, .baseMount, .syncDir)
-                    On Error GoTo 0
+                    On Error GoTo ErrorHandler
                 End With
             Next i
         End If
@@ -2403,6 +2456,34 @@ Private Sub ReadODProviders(ByVal rebuildCache As Boolean)
 #If Mac Then
     ClearConversionDescriptors
 #End If
+    Exit Sub
+ErrorHandler:
+    Dim errNum As Long:    errNum = Err.Number
+    Dim errSrc As String:  errSrc = Err.Source
+    Dim errDesc As String: errDesc = Err.Description
+    '
+    m_providers.pCount = 0
+    m_providers.isSet = False
+    #If Mac Then
+        On Error Resume Next
+        ClearConversionDescriptors
+        On Error GoTo 0
+    #End If
+    '
+    Dim odVer As String: odVer = GetOneDriveVersion()
+    If IsNewerVersion(odVer, MAX_TESTED_OD_VERSION) Then
+        errDesc = "OneDrive version " & odVer & " is newer than the latest " _
+                & "tested version (" & MAX_TESTED_OD_VERSION & ") and may not " _
+                & "yet be supported. Please check for an update or open an " _
+                & "issue with the output of CreateODDiagnosticsFile at: " _
+                & REPO_ISSUES_URL _
+                & " (Original error " & errNum & ": " & errDesc & ")"
+    ElseIf LenB(odVer) > 0 Then
+        errDesc = errDesc & " (OneDrive version: " & odVer _
+                & "; run CreateODDiagnosticsFile and report at " _
+                & REPO_ISSUES_URL & ")"
+    End If
+    Err.Raise errNum, errSrc, errDesc
 End Sub
 
 '*******************************************************************************
@@ -2500,6 +2581,7 @@ Private Sub ReadODAccountsInfo(ByRef accountsInfo As ONEDRIVE_ACCOUNTS_INFO)
             If hasIniFile Then
                 .datPath = .folderPath & ps & .cID & ".dat"
                 .dbPath = .folderPath & ps & "SyncEngineDatabase.db"
+                .walPath = .dbPath & "-wal"
                 .groupPath = .folderPath & ps & "GroupFolders.ini"
                 .clientPath = .folderPath & ps & "ClientPolicy.ini"
                 #If Mac Then 'Avoid Mac File Access Request
@@ -2692,17 +2774,8 @@ Private Sub AddBusinessProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
             If LenB(mainMount) = 0 Then Err.Raise vbErrInvalidFormatInResourceFile
             If oDirs.dirCount = 0 Then ReadODDirs aInfo, oDirs
             tempID = parts(3)
-            tempFolder = vbNullString
-            On Error Resume Next
-            Do
-                i = oDirs.idToIndex(tempID)
-                If Err.Number <> 0 Then Exit Do
-                With oDirs.arrDirs(i)
-                    tempFolder = .dirName & PATH_SEPARATOR & tempFolder
-                    tempID = .parentID
-                End With
-            Loop
-            On Error GoTo 0
+            If aInfo.hasDatFile Then tempID = Split(tempID, "+")(0)
+            tempFolder = GetODDirPath(oDirs, tempID)
             tempMount = mainMount & PATH_SEPARATOR & tempFolder
             syncID = mainSyncID
             tempURL = parts(11)
@@ -2714,14 +2787,18 @@ Private Sub AddBusinessProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
             cSignature = "_" & parts(9) & parts(7) & parts(10)
             tempNamespace = GetUrlNamespace(aInfo.clientPath, cSignature)
             If LenB(tempNamespace) = 0 Then
-                cSignature = "_" & parts(9) & "_" & parts(7)
+                cSignature = "_" & parts(9) & "_" & parts(7) & "_" & parts(10)
                 tempNamespace = GetUrlNamespace(aInfo.clientPath, cSignature)
                 If LenB(tempNamespace) = 0 Then
-                    If collUrlNamespace Is Nothing Then
-                        Set collUrlNamespace = ReadNamespaces(aInfo)
+                    cSignature = "_" & parts(9) & "_" & parts(7)
+                    tempNamespace = GetUrlNamespace(aInfo.clientPath, cSignature)
+                    If LenB(tempNamespace) = 0 Then
+                        If collUrlNamespace Is Nothing Then
+                            Set collUrlNamespace = ReadNamespaces(aInfo)
+                        End If
+                        tempNamespace = collUrlNamespace("{" & parts(9) & "}{" & parts(7) _
+                                                 & "}{" & parts(8) & "}")
                     End If
-                    tempNamespace = collUrlNamespace("{" & parts(9) & "}{" & parts(7) _
-                                             & "}{" & parts(8) & "}")
                 End If
             End If
             tempURL = tempNamespace & tempURL
@@ -2857,7 +2934,11 @@ Private Function ReadNamespaces(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO) As Collect
         k = GetTagValue(iniText, "IrmLibraryId = ") _
           & GetTagValue(iniText, "SiteID = ") _
           & GetTagValue(iniText, "WebID = ")
-        collRes.Add GetTagValue(iniText, "DavUrlNamespace = "), Replace(k, "-", "")
+        If LenB(k) > 0 Then
+            On Error Resume Next
+            collRes.Add GetTagValue(iniText, "DavUrlNamespace = "), Replace(k, "-", "")
+            On Error GoTo 0
+        End If
     Next v
     Set ReadNamespaces = collRes
 End Function
@@ -2878,6 +2959,8 @@ Private Sub AddPersonalProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
     Dim relPath As String
     Dim folderID As String
     Dim oDirs As DirsInfo
+    Dim dirsRead As Boolean
+    Dim dirPath As String
     Dim iniText As String
     '
     groupText = GetIniText(aInfo.groupPath)
@@ -2902,6 +2985,10 @@ Private Sub AddPersonalProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
         .baseMount = mainMount
         .syncID = syncID
     End With
+    'Migrated Personal accounts store shared folders as AddedScope lines in
+    '<cid>.ini and no longer maintain GroupFolders.ini.
+    If AddPersonalScopes(aInfo, iniText, mainURL, mainMount, syncID) Then Exit Sub
+    '
     For Each lineText In Split(groupText, vbNewLine)
         If InStr(1, lineText, "_BaseUri", vbTextCompare) > 0 Then
             cID = LCase$(Mid$(lineText, InStrRev(lineText, "/") + 1))
@@ -2912,18 +2999,92 @@ Private Sub AddPersonalProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
             If i > 0 Then
                 relPath = Mid$(lineText, i + 8)
                 folderID = Left$(lineText, i - 1)
-                If oDirs.dirCount = 0 Then ReadODDirs aInfo, oDirs
-                With m_providers.arr(AddProvider())
-                    .webPath = mainURL & cID & "/" & relPath & "/"
-                    relPath = oDirs.arrDirs(oDirs.idToIndex(folderID)).dirName
-                    .mountPoint = BuildPath(mainMount, relPath & "/")
-                    .baseMount = mainMount
-                    .syncID = syncID
-                End With
+                If Not dirsRead Then
+                    ReadODDirs aInfo, oDirs
+                    dirsRead = True
+                End If
+                dirPath = GetODDirPath(oDirs, folderID)
+                If LenB(dirPath) > 0 Then 'Else folder is no longer synced
+                    With m_providers.arr(AddProvider())
+                        .webPath = mainURL & cID & "/" & relPath & "/"
+                        .mountPoint = BuildPath(mainMount, dirPath)
+                        .baseMount = mainMount
+                        .syncID = syncID
+                    End With
+                End If
             End If
         End If
     Next lineText
 End Sub
+
+'*******************************************************************************
+'Adds shared folders for a migrated Personal account using AddedScope lines
+'Returns False if no AddedScope lines are present (legacy Personal account)
+'*******************************************************************************
+Private Function AddPersonalScopes(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO _
+                                 , ByRef iniText As String _
+                                 , ByRef mainURL As String _
+                                 , ByRef mainMount As String _
+                                 , ByRef syncID As String) As Boolean
+    Const scopeTag As String = "AddedScope = "
+    Dim lineText As Variant
+    Dim parts() As String
+    Dim oDirs As DirsInfo
+    Dim dirPath As String
+    Dim ownerCID As String
+    Dim remotePath As String
+    Dim tempID As String
+    '
+    For Each lineText In Split(iniText, vbNewLine)
+        If Left$(lineText, Len(scopeTag)) = scopeTag Then
+            If Not AddPersonalScopes Then
+                ReadODDirs aInfo, oDirs
+                AddPersonalScopes = True
+            End If
+            parts = SplitIniLine(lineText)
+            If UBound(parts) >= 11 Then
+                tempID = parts(3)
+                If aInfo.hasDatFile Then tempID = Split(tempID, "+")(0)
+                dirPath = GetODDirPath(oDirs, tempID)
+                If LenB(dirPath) > 0 Then
+                    ownerCID = LCase$(Mid$(parts(5), InStrRev(parts(5), "/") + 1))
+                    remotePath = Trim$(parts(11))
+                    If LenB(remotePath) > 0 Then remotePath = remotePath & "/"
+                    With m_providers.arr(AddProvider())
+                        .webPath = mainURL & ownerCID & "/" & remotePath
+                        .mountPoint = BuildPath(mainMount, dirPath)
+                        .baseMount = mainMount
+                        .syncID = syncID
+                    End With
+                End If
+            End If
+        End If
+    Next lineText
+End Function
+
+'*******************************************************************************
+'Returns the relative local path of a folder from the OneDrive root (with a
+'trailing separator), or vbNullString if missing or cyclic
+'*******************************************************************************
+Private Function GetODDirPath(ByRef oDirs As DirsInfo _
+                            , ByVal dirID As String) As String
+    If oDirs.dirCount = 0 Then Exit Function
+    Dim i As Long
+    Dim depth As Long
+    '
+    For depth = 1 To oDirs.dirCount + 1
+        i = 0
+        On Error Resume Next
+        i = oDirs.idToIndex(dirID)
+        On Error GoTo 0
+        If i = 0 Then Exit Function
+        With oDirs.arrDirs(i)
+            GetODDirPath = .dirName & PATH_SEPARATOR & GetODDirPath
+            dirID = .parentID
+        End With
+    Next depth
+    GetODDirPath = vbNullString 'Cyclic parent chain
+End Function
 
 '*******************************************************************************
 'Utility - Retrieves all folders from an OneDrive account
@@ -2934,7 +3095,7 @@ Private Sub ReadODDirs(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO _
         ReadDirsFromDat aInfo.datPath, outdirs
     End If
     If outdirs.dirCount = 0 Then
-        ReadDirsFromDB aInfo.dbPath, aInfo.isPersonal, outdirs
+        ReadDirsFromDB aInfo.dbPath, outdirs
     End If
 End Sub
 
@@ -3070,243 +3231,615 @@ Private Function Clamp(ByVal v As Long, ByVal lowB As Long, uppB As Long) As Lon
 End Function
 
 '*******************************************************************************
-'Utility - Retrieves all folders from an OneDrive user database file
+'Utility - Retrieves all folders from an OneDrive SyncEngineDatabase.db (+ -wal)
+'by directly traversing the SQLite B-tree of 'od_ClientFolder_Records'
 '*******************************************************************************
-Private Sub ReadDirsFromDB(ByRef filePath As String _
-                         , ByVal isPersonal As Boolean _
-                         , ByRef outdirs As DirsInfo)
+Private Sub ReadDirsFromDB(ByRef filePath As String, ByRef outdirs As DirsInfo)
     If Not IsFile(filePath) Then Exit Sub
-    Dim fileNumber As Long: fileNumber = FreeFile()
     '
-    Open filePath For Binary Access Read As #fileNumber
-    Dim size As Long: size = LOF(fileNumber)
-    If size = 0 Then GoTo CloseFile
+    Dim walPath As String: walPath = filePath & "-wal"
+    Dim retry As Long
+    Dim rdr As SQLITE_DB_READER
+    Dim hasWal As Boolean
+    Dim dbModBefore As Date
+    Dim walModBefore As Date
+    Dim walModAfter As Date
+    Dim folderRoot As Long
+    Dim folderSql As String
+    Dim idxResID As Long
+    Dim idxParID As Long
+    Dim idxName As Long
+    Dim maxCol As Long
     '
-    Const chunkSize As Long = &H100000 '1MB
-    Const minName As Long = 15
-    Const maxSigByte As Byte = 9
-    Const maxHeader As Long = 21
-    Const minIDSize As Long = 12
-    Const maxIDSize As Long = 48
-    Const minThreeIDSizes As Long = minIDSize * 3
-    Const maxThreeIDSizes As Long = maxIDSize * 3
-    Const leadingBuff As Long = maxHeader + maxThreeIDSizes
-    Const headBytesOffset As Long = 15
-    Const bangCode As Long = 33 'Asc("!")
-    Dim curlyStart As String: curlyStart = ChrW$(&H7B22) '"{
-    Dim quoteB As String:     quoteB = ChrB$(&H22)       '"
-    Dim bangB As String:      bangB = ChrB$(bangCode)    '!
-    Dim sig As String
-    Dim b(1 To chunkSize) As Byte
-    Dim s As String
-    Dim lastRecord As Long
-    Dim i As Long
-    Dim j As Long
-    Dim k As Long
-    Dim idSize(1 To 4) As Long
-    Dim nameSize As Long
-    Dim dirID As String
-    Dim parentID As String
-    Dim dirName As String
-    Dim nameEnd As Long
-    Dim nameStart As Long
-    Dim isASCII As Boolean
-    Dim mustAdd As Boolean
-    Dim idPattern As String
-    Dim o As Long
-    '
-    idPattern = Replace(Space$(12), " ", "[a-fA-F0-9]")
-    If isPersonal Then
-        sig = bangB
-        idPattern = "*" & idPattern & "![a-fA-F0-9]*"
-    Else
-        sig = curlyStart
-        idPattern = idPattern & "*"
-    End If
-    Do
-        Dim currFileChange As Date: currFileChange = FileDateTime(filePath)
-        Dim lastFileChange As Date
-        '
-        i = 0
-        If currFileChange > lastFileChange Then
-            With outdirs
-                Set .idToIndex = New Collection
-                .dirCount = 0
-                .dirUBound = 256
-                ReDim .arrDirs(1 To .dirUBound)
-            End With
-            lastFileChange = currFileChange
-            lastRecord = 1
-        End If
-        Get fileNumber, lastRecord, b
-        s = b
-        i = InStrB(1, s, sig)
-        Do While i > 0
-            If isPersonal Then
-                For j = i - 1 To i - maxIDSize Step -1
-                    If j = 0 Then GoTo NextSig
-                    If b(j) < bangCode Then Exit For
-                Next j
-                If (j < maxHeader) Or (i - j < minIDSize) Then GoTo NextSig
-            Else
-                j = InStrB(i + 2, s, quoteB)
-                If j = 0 Then Exit Do 'Next chunk
-                idSize(4) = j - i + 1
-                If idSize(4) > maxIDSize Then GoTo NextSig
-                For j = i - 1 To i - maxThreeIDSizes Step -1
-                    If j = 0 Then GoTo NextSig
-                    If b(j) < bangCode Then Exit For
-                Next j
-                If j < maxHeader Then GoTo NextSig
-                idSize(1) = i - j - 1 'ID 1+2+3
-                If idSize(1) < minThreeIDSizes Then GoTo NextSig
-            End If
-            '
-            o = 0
-            k = j + 1 'ID1 Start
-            For j = j To j - headBytesOffset + 1 Step -1
-                If j < 2 Then GoTo NextSig
-                If b(j) > maxSigByte Then
-                    If j < 3 Then GoTo NextSig
-                    If b(j) = &HD And b(j - 1) = &HD Then
-                        j = j - 2
-                        o = 1
-                        Exit For
-                    Else
-                        GoTo NextSig
-                    End If
-                End If
-            Next j
-            If (b(j) <= maxSigByte) And (b(j - 1) < &H80) Then j = j - 1
-            For j = j To j - 4 Step -1
-                If j < 2 Then GoTo NextSig
-                If b(j) >= minName Then Exit For
-            Next j
-            '
-            nameSize = b(j)
-            If nameSize Mod 2 = 0 Then GoTo NextSig
-            nameSize = (nameSize - 13) / 2
-            If b(j - 1) > &H7F Then
-                nameSize = (b(j - 1) - &H80) * &H40 + nameSize
-                j = j - 1
-            End If
-            If j < 5 Then GoTo NextSig
-            If (nameSize < 1) Or (b(j - 4) = 0) Then GoTo NextSig
-            '
-            If isPersonal Then
-                idSize(4) = (b(j - 1) - 13) / 2
-                idSize(3) = (b(j - 2) - 13) / 2
-                idSize(2) = (b(j - 3) - 13) / 2
-                idSize(1) = (b(j - 4) - 13) / 2
-                nameStart = k + idSize(1) + idSize(2) + idSize(3) + idSize(4)
-            Else
-                If o = 1 Then
-                    o = 0
-                    For j = j To j - 4 Step -1
-                        If j < 2 Then GoTo NextSig
-                        If b(j - 1) > maxSigByte Then Exit For
-                        If b(j - 1) = 1 Then o = o + 1
-                    Next j
-                End If
-                If b(j - 1) <> idSize(4) * 2 + 13 Then GoTo NextSig
-                idSize(3) = (b(j - 2) - 13) / 2
-                idSize(2) = (b(j - 3) - 13) / 2
-                idSize(1) = idSize(1) - idSize(2) - idSize(3)
-                nameStart = i + idSize(4) + o
-            End If
-            For j = 1 To 4
-                If (idSize(j) < minIDSize) _
-                Or (idSize(j) > maxIDSize) Then GoTo NextSig
-            Next j
-            '
-            nameEnd = nameStart + nameSize - 1
-            If nameEnd > chunkSize Then Exit Do 'Next chunk
-            '
-            dirID = StrConv(MidB$(s, k, idSize(1)), vbUnicode)
-            If Not dirID Like idPattern Then GoTo NextSig
-            '
-            k = k + idSize(1)
-            parentID = StrConv(MidB$(s, k, idSize(2)), vbUnicode)
-            If Not parentID Like idPattern Then GoTo NextSig
-            '
-            If isPersonal Then
-                k = k + idSize(2)
-                If Not StrConv(MidB$(s, k, idSize(3)), vbUnicode) _
-                       Like idPattern Then GoTo NextSig
-                If Not StrConv(MidB$(s, k + idSize(3), idSize(4)), vbUnicode) _
-                       Like idPattern Then GoTo NextSig
-            End If
-            '
+    On Error GoTo CleanUp
+    For retry = 1 To 3
+        With outdirs
+            Set .idToIndex = New Collection
+            .dirCount = 0
+            .dirUBound = 256
+            ReDim .arrDirs(1 To .dirUBound)
+        End With
+        folderRoot = 0
+        folderSql = vbNullString
+        dbModBefore = FileDateTime(filePath)
+        hasWal = IsFile(walPath)
+        If hasWal Then
             On Error Resume Next
-            j = outdirs.idToIndex(dirID)
-            mustAdd = (Err.Number <> 0)
-            On Error GoTo 0
-            '
-            If mustAdd Then
-                With outdirs
-                    .dirCount = .dirCount + 1
-                    If .dirCount > .dirUBound Then
-                        .dirUBound = .dirUBound * 2
-                        ReDim Preserve .arrDirs(1 To .dirUBound)
-                    End If
-                    .idToIndex.Add .dirCount, dirID
-                    j = .dirCount
-                End With
-                With outdirs.arrDirs(j)
-                    .dirName = MidB$(s, nameStart, nameSize)
-                    .isNameASCII = True
-                    For k = nameStart To nameEnd
-                        If b(k) > &H7F Then
-                            .isNameASCII = False
-                            Exit For
-                        End If
-                    Next k
-                    If .isNameASCII Then
-                        .dirName = StrConv(.dirName, vbUnicode)
-                    Else
-                        .dirName = ConvertText(.dirName, codeUTF16LE, codeUTF8)
-                    End If
-                    .dirID = dirID
-                    .parentID = parentID
-                End With
-            Else
-                With outdirs.arrDirs(j)
-                    If (Not .isNameASCII) Or (Len(.dirName) < nameSize) Then
-                        dirName = MidB$(s, nameStart, nameSize)
-                        isASCII = True
-                        For k = nameStart To nameEnd
-                            If b(k) > &H7F Then
-                                isASCII = False
-                                Exit For
-                            End If
-                        Next k
-                        If isASCII Then
-                            .dirName = StrConv(dirName, vbUnicode)
-                        Else
-                            .dirName = ConvertText(dirName, codeUTF16LE, codeUTF8)
-                        End If
-                        .isNameASCII = isASCII
-                    End If
-                End With
-            End If
-            i = nameEnd
-NextSig:
-            i = InStrB(i + 1, s, sig)
-        Loop
-        If i = 0 Then
-            lastRecord = lastRecord + chunkSize - leadingBuff
-        ElseIf i > leadingBuff Then
-            lastRecord = lastRecord + i - leadingBuff
-        Else
-            lastRecord = lastRecord + i
+            walModBefore = 0
+            walModBefore = FileDateTime(walPath)
+            If Err.Number <> 0 Then hasWal = False
+            On Error GoTo CleanUp
         End If
-    Loop Until lastRecord > size
+        '
+        If Not OpenSQLiteReader(filePath, walPath, hasWal, rdr) Then
+            CloseSQLiteReader rdr
+            Exit Sub
+        End If
+        '
+        WalkSQLiteBTree rdr, 1, True, 4, 0, 0, 0, folderRoot, folderSql, outdirs
+        If folderRoot <= 0 Or LenB(folderSql) = 0 Then
+            Err.Raise vbErrInvalidFormatInResourceFile, "ReadDirsFromDB"
+        End If
+        '
+        ParseSQLiteTableCols folderSql, idxResID, idxParID, idxName
+        If idxResID < 0 Or idxParID < 0 Or idxName < 0 Then
+            Err.Raise vbErrInvalidFormatInResourceFile, "ReadDirsFromDB"
+        End If
+        maxCol = idxResID
+        If idxParID > maxCol Then maxCol = idxParID
+        If idxName > maxCol Then maxCol = idxName
+        '
+        WalkSQLiteBTree rdr, folderRoot, False, maxCol, idxResID, idxParID _
+                      , idxName, folderRoot, folderSql, outdirs
+        CloseSQLiteReader rdr
+        '
+        If FileDateTime(filePath) = dbModBefore Then
+            If hasWal Then
+                On Error Resume Next
+                walModAfter = 0
+                walModAfter = FileDateTime(walPath)
+                If Err.Number = 0 And walModAfter = walModBefore Then
+                    On Error GoTo CleanUp
+                    Exit For
+                End If
+                On Error GoTo CleanUp
+            ElseIf Not IsFile(walPath) Then
+                Exit For
+            End If
+        End If
+    Next retry
     If outdirs.dirCount > 0 Then
         ReDim Preserve outdirs.arrDirs(1 To outdirs.dirCount)
     End If
-CloseFile:
-    Close #fileNumber
+    Exit Sub
+CleanUp:
+    Dim errNum As Long:    errNum = Err.Number
+    Dim errSrc As String:  errSrc = Err.Source
+    Dim errDesc As String: errDesc = Err.Description
+    CloseSQLiteReader rdr
+    Err.Raise errNum, errSrc, errDesc
 End Sub
+
+'*******************************************************************************
+'Returns the CREATE TABLE SQL for a table inside a SQLite DB (for diagnostics)
+'*******************************************************************************
+Private Function GetSQLiteTableSchema(ByRef dbPath As String _
+                                    , ByRef tableName As String) As String
+    If Not IsFile(dbPath) Then Exit Function
+    Dim rdr As SQLITE_DB_READER
+    Dim walPath As String: walPath = dbPath & "-wal"
+    Dim rootPage As Long
+    Dim schemaSql As String
+    Dim dummyDirs As DirsInfo
+    '
+    On Error GoTo CleanUp
+    If OpenSQLiteReader(dbPath, walPath, IsFile(walPath), rdr) Then
+        WalkSQLiteBTree rdr, 1, True, 4, 0, 0, 0, rootPage, schemaSql, dummyDirs _
+                      , tableName
+        GetSQLiteTableSchema = schemaSql
+    End If
+CleanUp:
+    CloseSQLiteReader rdr
+End Function
+
+'*******************************************************************************
+'Opens a SQLite database (and optional -wal file) and validates its header
+'Returns False if the database file is empty (0 bytes)
+'*******************************************************************************
+Private Function OpenSQLiteReader(ByRef dbPath As String _
+                                , ByRef walPath As String _
+                                , ByVal hasWal As Boolean _
+                                , ByRef rdr As SQLITE_DB_READER) As Boolean
+    Dim bHdr(0 To 99) As Byte
+    Dim dbSize As Long
+    '
+    Set rdr.walOffsets = New Collection
+    rdr.dbFileNum = FreeFile()
+    Open dbPath For Binary Access Read As #rdr.dbFileNum
+    dbSize = LOF(rdr.dbFileNum)
+    If dbSize = 0 Then Exit Function
+    If dbSize < 100 Then Err.Raise vbErrInvalidFormatInResourceFile, "OpenSQLiteReader"
+    '
+    Get #rdr.dbFileNum, 1, bHdr
+    If StrConv(MidB$(bHdr, 1, 16), vbUnicode) <> "SQLite format 3" & vbNullChar Then
+        Err.Raise vbErrInvalidFormatInResourceFile, "OpenSQLiteReader"
+    End If
+    '
+    rdr.pageSize = bHdr(16) * 256& + bHdr(17)
+    If rdr.pageSize = 1 Then rdr.pageSize = 65536&
+    If rdr.pageSize < 512 Or (rdr.pageSize And (rdr.pageSize - 1)) <> 0 Then
+        Err.Raise vbErrInvalidFormatInResourceFile, "OpenSQLiteReader"
+    End If
+    rdr.usableSize = rdr.pageSize - bHdr(20)
+    ReDim rdr.bPage(0 To rdr.pageSize - 1)
+    ReDim rdr.bOvf(0 To rdr.pageSize - 1)
+    '
+    If hasWal Then ReadSQLiteWalOffsets rdr, walPath
+    rdr.maxVisitPages = (dbSize \ rdr.pageSize) + rdr.walOffsets.Count + 16
+    OpenSQLiteReader = True
+End Function
+Private Sub CloseSQLiteReader(ByRef rdr As SQLITE_DB_READER)
+    On Error Resume Next
+    If rdr.dbFileNum > 0 Then
+        Close #rdr.dbFileNum
+        rdr.dbFileNum = 0
+    End If
+    If rdr.walFileNum > 0 Then
+        Close #rdr.walFileNum
+        rdr.walFileNum = 0
+    End If
+    On Error GoTo 0
+End Sub
+
+'*******************************************************************************
+'Parses committed frame offsets from a SQLite WAL (-wal) file
+'*******************************************************************************
+Private Sub ReadSQLiteWalOffsets(ByRef rdr As SQLITE_DB_READER _
+                               , ByRef walPath As String)
+    Dim bWalHdr(0 To 31) As Byte
+    Dim bFrmHdr(0 To 23) As Byte
+    Dim walSize As Long
+    Dim walMagic As Long
+    Dim walBigEnd As Boolean
+    Dim ckS0 As Double
+    Dim ckS1 As Double
+    Dim walPos As Long
+    Dim frmPno As Long
+    Dim frmDbSz As Double
+    Dim pendKeys As New Collection
+    Dim pendOffs As New Collection
+    Dim i As Long
+    '
+    rdr.walFileNum = FreeFile()
+    Open walPath For Binary Access Read As #rdr.walFileNum
+    walSize = LOF(rdr.walFileNum)
+    If walSize < 32 Then Exit Sub
+    '
+    Get #rdr.walFileNum, 1, bWalHdr
+    walMagic = ReadUInt32BE(bWalHdr, 0)
+    If walMagic <> &H377F0682 And walMagic <> &H377F0683 Then Exit Sub
+    If ReadUInt32BE(bWalHdr, 8) <> rdr.pageSize Then Exit Sub
+    '
+    walBigEnd = (walMagic = &H377F0683)
+    UpdateSQLiteWalChecksum bWalHdr, 24, walBigEnd, ckS0, ckS1
+    If ckS0 <> ReadUInt32BEDbl(bWalHdr, 24) _
+    Or ckS1 <> ReadUInt32BEDbl(bWalHdr, 28) Then Exit Sub
+    '
+    walPos = 33
+    Do While walPos + 24 + rdr.pageSize - 1 <= walSize
+        Get #rdr.walFileNum, walPos, bFrmHdr
+        For i = 0 To 7
+            If bFrmHdr(8 + i) <> bWalHdr(16 + i) Then Exit Sub
+        Next i
+        Get #rdr.walFileNum, walPos + 24, rdr.bPage
+        UpdateSQLiteWalChecksum bFrmHdr, 8, walBigEnd, ckS0, ckS1
+        UpdateSQLiteWalChecksum rdr.bPage, rdr.pageSize, walBigEnd, ckS0, ckS1
+        If ckS0 <> ReadUInt32BEDbl(bFrmHdr, 16) _
+        Or ckS1 <> ReadUInt32BEDbl(bFrmHdr, 20) Then Exit Sub
+        '
+        frmPno = ReadUInt32BE(bFrmHdr, 0)
+        If frmPno <= 0 Then Exit Sub
+        frmDbSz = ReadUInt32BEDbl(bFrmHdr, 4)
+        pendKeys.Add CStr(frmPno)
+        pendOffs.Add walPos + 24
+        If frmDbSz > 0# Then 'Commit frame
+            For i = 1 To pendKeys.Count
+                On Error Resume Next
+                rdr.walOffsets.Remove pendKeys(i)
+                On Error GoTo 0
+                rdr.walOffsets.Add pendOffs(i), pendKeys(i)
+            Next i
+            Set pendKeys = New Collection
+            Set pendOffs = New Collection
+        End If
+        walPos = walPos + 24 + rdr.pageSize
+    Loop
+End Sub
+Private Sub UpdateSQLiteWalChecksum(ByRef buf() As Byte _
+                                  , ByVal byteLen As Long _
+                                  , ByVal bigEndian As Boolean _
+                                  , ByRef s0 As Double _
+                                  , ByRef s1 As Double)
+    Const two32 As Double = 4294967296#
+    Dim off As Long
+    Dim x0 As Double
+    Dim x1 As Double
+    '
+    For off = 0 To byteLen - 8 Step 8
+        If bigEndian Then
+            x0 = buf(off) * 16777216# + buf(off + 1) * 65536# _
+               + buf(off + 2) * 256# + buf(off + 3)
+            x1 = buf(off + 4) * 16777216# + buf(off + 5) * 65536# _
+               + buf(off + 6) * 256# + buf(off + 7)
+        Else
+            x0 = buf(off + 3) * 16777216# + buf(off + 2) * 65536# _
+               + buf(off + 1) * 256# + buf(off)
+            x1 = buf(off + 7) * 16777216# + buf(off + 6) * 65536# _
+               + buf(off + 5) * 256# + buf(off + 4)
+        End If
+        s0 = s0 + x0 + s1
+        If s0 >= two32 Then s0 = s0 - Int(s0 / two32) * two32
+        s1 = s1 + x1 + s0
+        If s1 >= two32 Then s1 = s1 - Int(s1 / two32) * two32
+    Next off
+End Sub
+
+'*******************************************************************************
+'Iteratively traverses a SQLite table or index B-tree (0x02/0x05/0x0A/0x0D)
+'*******************************************************************************
+Private Sub WalkSQLiteBTree(ByRef rdr As SQLITE_DB_READER _
+                          , ByVal rootPage As Long _
+                          , ByVal isSchemaMode As Boolean _
+                          , ByVal maxCol As Long _
+                          , ByVal idxResID As Long _
+                          , ByVal idxParID As Long _
+                          , ByVal idxName As Long _
+                          , ByRef outRootPage As Long _
+                          , ByRef outSchemaSql As String _
+                          , ByRef outdirs As DirsInfo _
+                          , Optional ByVal targetTable As String = "od_clientfolder_records")
+    Dim stack() As Long: ReDim stack(1 To 64)
+    Dim sp As Long: sp = 1
+    Dim visited As Long
+    Dim pno As Long
+    Dim hdrBase As Long
+    Dim pageType As Long
+    Dim numCells As Long
+    Dim ptrOff As Long
+    Dim cellOff As Long
+    Dim cellIdx As Long
+    Dim pos As Long
+    Dim payLen As Long
+    Dim bPay() As Byte
+    Dim done As Boolean
+    '
+    stack(1) = rootPage
+    Do While sp > 0 And Not done
+        pno = stack(sp)
+        sp = sp - 1
+        visited = visited + 1
+        If visited > rdr.maxVisitPages Then
+            Err.Raise vbErrInvalidFormatInResourceFile, "WalkSQLiteBTree"
+        End If
+        '
+        ReadSQLitePage rdr, pno, rdr.bPage
+        hdrBase = IIf(pno = 1, 100, 0)
+        pageType = rdr.bPage(hdrBase)
+        numCells = rdr.bPage(hdrBase + 3) * 256& + rdr.bPage(hdrBase + 4)
+        '
+        If pageType = &H5 Or pageType = &H2 Then 'Interior table or index
+            If sp + numCells + 1 > UBound(stack) Then
+                ReDim Preserve stack(1 To (sp + numCells + 1) * 2)
+            End If
+            sp = sp + 1
+            stack(sp) = ReadUInt32BE(rdr.bPage, hdrBase + 8)
+            ptrOff = hdrBase + 12
+            For cellIdx = numCells - 1 To 0 Step -1
+                cellOff = rdr.bPage(ptrOff + 2 * cellIdx) * 256& _
+                        + rdr.bPage(ptrOff + 2 * cellIdx + 1)
+                sp = sp + 1
+                stack(sp) = ReadUInt32BE(rdr.bPage, cellOff)
+                If pageType = &H2 Then 'Interior index cells hold live rows
+                    pos = cellOff + 4
+                    payLen = CLng(ReadSQLiteVarint(rdr.bPage, pos))
+                    ReadSQLitePayload rdr, pageType, pos, payLen, bPay
+                    done = ParseSQLiteRecord(bPay, payLen, isSchemaMode, maxCol _
+                                           , idxResID, idxParID, idxName _
+                                           , targetTable, outRootPage _
+                                           , outSchemaSql, outdirs)
+                    If done Then Exit For
+                End If
+            Next cellIdx
+        ElseIf pageType = &HD Or pageType = &HA Then 'Leaf table or index
+            ptrOff = hdrBase + 8
+            For cellIdx = 0 To numCells - 1
+                cellOff = rdr.bPage(ptrOff + 2 * cellIdx) * 256& _
+                        + rdr.bPage(ptrOff + 2 * cellIdx + 1)
+                pos = cellOff
+                payLen = CLng(ReadSQLiteVarint(rdr.bPage, pos))
+                If pageType = &HD Then ReadSQLiteVarint rdr.bPage, pos 'Skip rowid
+                ReadSQLitePayload rdr, pageType, pos, payLen, bPay
+                done = ParseSQLiteRecord(bPay, payLen, isSchemaMode, maxCol _
+                                       , idxResID, idxParID, idxName _
+                                       , targetTable, outRootPage _
+                                       , outSchemaSql, outdirs)
+                If done Then Exit For
+            Next cellIdx
+        End If
+    Loop
+End Sub
+Private Sub ReadSQLitePage(ByRef rdr As SQLITE_DB_READER _
+                         , ByVal pno As Long _
+                         , ByRef dst() As Byte)
+    Dim walOff As Long
+    '
+    If rdr.walOffsets.Count > 0 Then
+        On Error Resume Next
+        walOff = rdr.walOffsets(CStr(pno))
+        On Error GoTo 0
+    End If
+    If walOff > 0 Then
+        Get #rdr.walFileNum, walOff, dst
+    Else
+        Get #rdr.dbFileNum, (pno - 1) * rdr.pageSize + 1, dst
+    End If
+End Sub
+Private Sub ReadSQLitePayload(ByRef rdr As SQLITE_DB_READER _
+                            , ByVal pageType As Long _
+                            , ByVal payPos As Long _
+                            , ByVal payLen As Long _
+                            , ByRef bPay() As Byte)
+    If payLen <= 0 Then
+        ReDim bPay(0 To 0)
+        Exit Sub
+    End If
+    '
+    Dim maxLocal As Long
+    Dim minLocal As Long
+    Dim kLocal As Long
+    Dim localSize As Long
+    Dim ovfPno As Long
+    Dim payOff As Long
+    Dim remBytes As Long
+    Dim takeBytes As Long
+    Dim i As Long
+    '
+    If pageType = &HD Then
+        maxLocal = rdr.usableSize - 35
+    Else
+        maxLocal = ((rdr.usableSize - 12) * 64) \ 255 - 23
+    End If
+    ReDim bPay(0 To payLen - 1)
+    If payLen <= maxLocal Then
+        For i = 0 To payLen - 1
+            bPay(i) = rdr.bPage(payPos + i)
+        Next i
+    Else
+        minLocal = ((rdr.usableSize - 12) * 32) \ 255 - 23
+        kLocal = minLocal + ((payLen - minLocal) Mod (rdr.usableSize - 4))
+        localSize = IIf(kLocal <= maxLocal, kLocal, minLocal)
+        For i = 0 To localSize - 1
+            bPay(i) = rdr.bPage(payPos + i)
+        Next i
+        ovfPno = ReadUInt32BE(rdr.bPage, payPos + localSize)
+        payOff = localSize
+        remBytes = payLen - localSize
+        Do While remBytes > 0 And ovfPno > 0
+            ReadSQLitePage rdr, ovfPno, rdr.bOvf
+            ovfPno = ReadUInt32BE(rdr.bOvf, 0)
+            takeBytes = rdr.usableSize - 4
+            If takeBytes > remBytes Then takeBytes = remBytes
+            For i = 0 To takeBytes - 1
+                bPay(payOff + i) = rdr.bOvf(4 + i)
+            Next i
+            payOff = payOff + takeBytes
+            remBytes = remBytes - takeBytes
+        Loop
+    End If
+End Sub
+Private Function ParseSQLiteRecord(ByRef bPay() As Byte _
+                                 , ByVal payLen As Long _
+                                 , ByVal isSchemaMode As Boolean _
+                                 , ByVal maxCol As Long _
+                                 , ByVal idxResID As Long _
+                                 , ByVal idxParID As Long _
+                                 , ByVal idxName As Long _
+                                 , ByRef targetTable As String _
+                                 , ByRef outRootPage As Long _
+                                 , ByRef outSchemaSql As String _
+                                 , ByRef outdirs As DirsInfo) As Boolean
+    If payLen <= 0 Then Exit Function
+    Dim colST() As Long:  ReDim colST(0 To maxCol)
+    Dim colOff() As Long: ReDim colOff(0 To maxCol)
+    Dim colLen() As Long: ReDim colLen(0 To maxCol)
+    Dim pos As Long
+    Dim hdrLen As Long
+    Dim dataPos As Long
+    Dim c As Long
+    Dim st As Long
+    Dim cLen As Long
+    '
+    hdrLen = CLng(ReadSQLiteVarint(bPay, pos))
+    dataPos = hdrLen
+    Do While pos < hdrLen And c <= maxCol
+        st = CLng(ReadSQLiteVarint(bPay, pos))
+        Select Case st
+        Case 0, 8, 9: cLen = 0
+        Case 1 To 4:  cLen = st
+        Case 5:       cLen = 6
+        Case 6, 7:    cLen = 8
+        Case Else:    cLen = (st - IIf((st And 1) = 0, 12, 13)) \ 2
+        End Select
+        colST(c) = st
+        colOff(c) = dataPos
+        colLen(c) = cLen
+        dataPos = dataPos + cLen
+        c = c + 1
+    Loop
+    If c <= maxCol Then Exit Function
+    '
+    Dim sPay As String: sPay = bPay
+    Dim isASCII As Boolean
+    If isSchemaMode Then 'sqlite_schema: 0=type, 1=name, 3=rootpage, 4=sql
+        If colST(0) < 13 Or (colST(0) And 1) = 0 Then Exit Function
+        If LCase$(DecodeSQLiteText(bPay, sPay, colOff(0), colLen(0), isASCII)) _
+           <> "table" Then Exit Function
+        If colST(1) < 13 Or (colST(1) And 1) = 0 Then Exit Function
+        If StrComp(DecodeSQLiteText(bPay, sPay, colOff(1), colLen(1), isASCII) _
+                 , targetTable, vbTextCompare) <> 0 Then Exit Function
+        If colST(3) = 8 Then
+            outRootPage = 0
+        ElseIf colST(3) = 9 Then
+            outRootPage = 1
+        ElseIf colST(3) >= 1 And colST(3) <= 4 Then
+            outRootPage = 0
+            For c = 0 To colLen(3) - 1
+                outRootPage = outRootPage * 256& + bPay(colOff(3) + c)
+            Next c
+        Else
+            Exit Function
+        End If
+        If colST(4) < 13 Or (colST(4) And 1) = 0 Then Exit Function
+        outSchemaSql = DecodeSQLiteText(bPay, sPay, colOff(4), colLen(4), isASCII)
+        ParseSQLiteRecord = True
+    Else 'od_ClientFolder_Records
+        If colST(idxResID) < 13 Or (colST(idxResID) And 1) = 0 _
+        Or colST(idxParID) < 13 Or (colST(idxParID) And 1) = 0 _
+        Or colST(idxName) < 13 Or (colST(idxName) And 1) = 0 Then Exit Function
+        Dim dirID As String
+        dirID = DecodeSQLiteText(bPay, sPay, colOff(idxResID), colLen(idxResID), isASCII)
+        If LenB(dirID) = 0 Then Exit Function
+        Dim parentID As String
+        parentID = DecodeSQLiteText(bPay, sPay, colOff(idxParID), colLen(idxParID), isASCII)
+        Dim dirName As String
+        dirName = DecodeSQLiteText(bPay, sPay, colOff(idxName), colLen(idxName), isASCII)
+        '
+        With outdirs
+            On Error Resume Next
+            .idToIndex.Add .dirCount + 1, dirID
+            If Err.Number = 0 Then
+                .dirCount = .dirCount + 1
+                If .dirCount > .dirUBound Then
+                    .dirUBound = .dirUBound * 2
+                    ReDim Preserve .arrDirs(1 To .dirUBound)
+                End If
+                With .arrDirs(.dirCount)
+                    .dirID = dirID
+                    .parentID = parentID
+                    .dirName = dirName
+                    .isNameASCII = isASCII
+                End With
+            End If
+            On Error GoTo 0
+        End With
+    End If
+End Function
+Private Sub ParseSQLiteTableCols(ByRef schemaSql As String _
+                               , ByRef idxResID As Long _
+                               , ByRef idxParID As Long _
+                               , ByRef idxName As Long)
+    idxResID = -1
+    idxParID = -1
+    idxName = -1
+    Dim pOpen As Long:  pOpen = InStr(1, schemaSql, "(", vbBinaryCompare)
+    Dim pClose As Long: pClose = InStrRev(schemaSql, ")", , vbBinaryCompare)
+    If pOpen = 0 Or pClose <= pOpen Then Exit Sub
+    '
+    Dim pDepth As Long
+    Dim segStart As Long: segStart = pOpen + 1
+    Dim colIdx As Long
+    Dim pkIdx As Long: pkIdx = -1
+    Dim i As Long
+    Dim ch As String
+    Dim colDef As String
+    Dim spPos As Long
+    '
+    For i = pOpen + 1 To pClose
+        ch = IIf(i = pClose, ",", Mid$(schemaSql, i, 1))
+        If ch = "(" Then
+            pDepth = pDepth + 1
+        ElseIf ch = ")" Then
+            If pDepth > 0 Then pDepth = pDepth - 1
+        ElseIf ch = "," And pDepth = 0 Then
+            colDef = Trim$(Replace(Replace(Replace( _
+                     Mid$(schemaSql, segStart, i - segStart), vbCr, " ") _
+                     , vbLf, " "), vbTab, " "))
+            If InStr(1, colDef, "primary key", vbTextCompare) > 0 _
+            And Left$(LCase$(colDef), 11) <> "primary key" Then pkIdx = colIdx
+            spPos = InStr(1, colDef, " ", vbBinaryCompare)
+            If spPos > 0 Then colDef = Left$(colDef, spPos - 1)
+            If Left$(colDef, 1) Like "[""`[]" And Len(colDef) >= 2 Then
+                colDef = Mid$(colDef, 2, Len(colDef) - 2)
+            End If
+            Select Case LCase$(colDef)
+            Case "resourceid":       idxResID = colIdx
+            Case "parentresourceid": idxParID = colIdx
+            Case "foldername":       idxName = colIdx
+            End Select
+            colIdx = colIdx + 1
+            segStart = i + 1
+        End If
+    Next i
+    'In WITHOUT ROWID tables SQLite stores the PRIMARY KEY column first on disk
+    If InStr(1, schemaSql, "without rowid", vbTextCompare) > 0 And pkIdx > 0 Then
+        If idxResID = pkIdx Then idxResID = 0 Else If idxResID < pkIdx Then idxResID = idxResID + 1
+        If idxParID = pkIdx Then idxParID = 0 Else If idxParID < pkIdx Then idxParID = idxParID + 1
+        If idxName = pkIdx Then idxName = 0 Else If idxName < pkIdx Then idxName = idxName + 1
+    End If
+End Sub
+Private Function ReadSQLiteVarint(ByRef buf() As Byte _
+                                , ByRef pos As Long) As Double
+    Dim i As Long
+    Dim b As Long
+    Dim val As Double
+    '
+    For i = 1 To 8
+        b = buf(pos)
+        pos = pos + 1
+        val = val * 128# + (b And &H7F&)
+        If (b And &H80&) = 0 Then
+            ReadSQLiteVarint = val
+            Exit Function
+        End If
+    Next i
+    b = buf(pos)
+    pos = pos + 1
+    ReadSQLiteVarint = val * 256# + b
+End Function
+Private Function DecodeSQLiteText(ByRef bPay() As Byte _
+                                , ByRef sPay As String _
+                                , ByVal off As Long _
+                                , ByVal byteLen As Long _
+                                , ByRef outIsASCII As Boolean) As String
+    outIsASCII = True
+    If byteLen <= 0 Then Exit Function
+    Dim i As Long
+    For i = off To off + byteLen - 1
+        If bPay(i) > &H7F Then
+            outIsASCII = False
+            Exit For
+        End If
+    Next i
+    Dim rawBytes As String: rawBytes = MidB$(sPay, off + 1, byteLen)
+    If outIsASCII Then
+        DecodeSQLiteText = StrConv(rawBytes, vbUnicode)
+    Else
+        #If Mac Then
+            DecodeSQLiteText = ConvertText(rawBytes, codeUTF16LE, codeUTF8, True)
+        #Else
+            DecodeSQLiteText = ConvertText(rawBytes, codeUTF16LE, codeUTF8)
+        #End If
+    End If
+End Function
+Private Function ReadUInt32BE(ByRef buf() As Byte, ByVal off As Long) As Long
+    If buf(off) >= &H80 Then Exit Function
+    ReadUInt32BE = ((buf(off) * 256& + buf(off + 1)) * 256& + buf(off + 2)) _
+                 * 256& + buf(off + 3)
+End Function
+Private Function ReadUInt32BEDbl(ByRef buf() As Byte, ByVal off As Long) As Double
+    ReadUInt32BEDbl = buf(off) * 16777216# + buf(off + 1) * 65536# _
+                    + buf(off + 2) * 256# + buf(off + 3)
+End Function
 
 '*******************************************************************************
 'Checks if a path indicates a file path
@@ -3553,7 +4086,11 @@ Private Sub CreateODDiagnosticsFile()
     #Else
         temp(2) = "x32"
     #End If
-    res = Join(temp, " ") & vbTwoNewLines & String$(80, "-") & vbTwoNewLines
+    Dim odVer As String: odVer = GetOneDriveVersion()
+    res = Join(temp, " ") & vbNewLine _
+        & "OneDrive Version: " & IIf(LenB(odVer) > 0, odVer, "Unknown") _
+        & " (max tested: " & MAX_TESTED_OD_VERSION & ")" _
+        & vbTwoNewLines & String$(80, "-") & vbTwoNewLines
     '
     ReadODAccountsInfo accountsInfo
     For i = 1 To accountsInfo.pCount 'Check for unsynchronized accounts
@@ -3569,14 +4106,28 @@ Private Sub CreateODDiagnosticsFile()
             res = res & "Name: " & .accountName & vbNewLine
             res = res & "ID: " & .cID & vbNewLine
             res = res & "Has DAT: " & .hasDatFile & vbNewLine
+            res = res & "Has WAL: " & IsFile(.walPath) & vbNewLine
             res = res & "Is Valid: " & .isValid & vbNewLine
+            If .isValid And Not .hasDatFile Then
+                Dim dbSchema As String
+                dbSchema = GetSQLiteTableSchema(.dbPath, "od_ClientFolder_Records")
+                res = res & "DB Folder Schema: " _
+                    & IIf(LenB(dbSchema) > 0, dbSchema, "(not found)") & vbNewLine
+            End If
         End With
         res = res & vbNewLine
     Next i
     res = res & String$(80, "-")
     res = res & vbTwoNewLines
     '
+    On Error Resume Next
     ReadODProviders True
+    If Err.Number <> 0 Then
+        res = res & "ReadODProviders Error " & Err.Number & ": " _
+            & Err.Description & vbTwoNewLines
+        Err.Clear
+    End If
+    On Error GoTo 0
     res = res & "Providers found: " & m_providers.pCount & vbTwoNewLines
     For i = 1 To m_providers.pCount
         With m_providers.arr(i)
@@ -3599,6 +4150,76 @@ Private Sub CreateODDiagnosticsFile()
     '
     MsgBox "Created [" & fileName & "] diagnostics file", vbInformation
 End Sub
+
+'*******************************************************************************
+'Returns the installed OneDrive client version string (or vbNullString if unknown)
+'*******************************************************************************
+Private Function GetOneDriveVersion() As String
+    On Error Resume Next
+    #If Mac Then
+        GetOneDriveVersion = Trim$(Replace(Replace(MacScript( _
+            "do shell script ""defaults read /Applications/OneDrive.app/" _
+          & "Contents/Info CFBundleShortVersionString"""), vbCr, ""), vbLf, ""))
+    #Else
+        Dim ver As String
+        ver = CreateObject("WScript.Shell").RegRead( _
+              "HKCU\Software\Microsoft\OneDrive\Version")
+        If LenB(ver) = 0 Then
+            ver = CreateObject("WScript.Shell").RegRead( _
+                  "HKLM\Software\Microsoft\OneDrive\Version")
+        End If
+        If LenB(ver) > 0 Then
+            GetOneDriveVersion = Trim$(ver)
+            Exit Function
+        End If
+        'Fallback: scan OneDrive install folders for version subdirectories
+        Dim vDir As Variant
+        Dim subName As String
+        Dim bestVer As String
+        For Each vDir In Array(Environ$("ProgramFiles") & "\Microsoft OneDrive\" _
+                             , Environ$("ProgramFiles(x86)") & "\Microsoft OneDrive\" _
+                             , Environ$("LOCALAPPDATA") & "\Microsoft\OneDrive\")
+            subName = Dir(CStr(vDir), vbDirectory)
+            Do While LenB(subName) > 0
+                If IsFourPartVersion(subName) Then
+                    If LenB(bestVer) = 0 Or IsNewerVersion(subName, bestVer) Then
+                        bestVer = subName
+                    End If
+                End If
+                subName = Dir(, vbDirectory)
+            Loop
+        Next vDir
+        GetOneDriveVersion = bestVer
+    #End If
+    On Error GoTo 0
+End Function
+Private Function IsFourPartVersion(ByRef ver As String) As Boolean
+    If Not (ver Like "*.*.*.*") Then Exit Function
+    Dim parts() As String: parts = Split(ver, ".")
+    If UBound(parts) <> 3 Then Exit Function
+    IsFourPartVersion = IsNumeric(parts(0)) And IsNumeric(parts(1)) _
+                    And IsNumeric(parts(2)) And IsNumeric(parts(3))
+End Function
+Private Function IsNewerVersion(ByRef currVer As String _
+                              , ByRef baseVer As String) As Boolean
+    If LenB(currVer) = 0 Or LenB(baseVer) = 0 Then Exit Function
+    Dim partsA() As String: partsA = Split(currVer, ".")
+    Dim partsB() As String: partsB = Split(baseVer, ".")
+    Dim i As Long
+    Dim numA As Long
+    Dim numB As Long
+    '
+    For i = 0 To 3
+        numA = 0
+        numB = 0
+        If i <= UBound(partsA) Then If IsNumeric(partsA(i)) Then numA = CLng(partsA(i))
+        If i <= UBound(partsB) Then If IsNumeric(partsB(i)) Then numB = CLng(partsB(i))
+        If numA <> numB Then
+            IsNewerVersion = (numA > numB)
+            Exit Function
+        End If
+    Next i
+End Function
 
 '*******************************************************************************
 'Returns a colection of web paths for the main provider of each business account
