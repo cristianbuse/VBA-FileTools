@@ -176,7 +176,7 @@ Public Function LOCAL_PATH(ByRef fullPaths As Variant _
         Exit Function
     End If
     '
-    Dim res() As String
+    Dim res() As Variant
     Dim i As Long
     Dim j As Long
     '
@@ -184,16 +184,24 @@ Public Function LOCAL_PATH(ByRef fullPaths As Variant _
     Case 1
         ReDim res(LBound(fullPaths) To UBound(fullPaths))
         For i = LBound(fullPaths) To UBound(fullPaths)
-            res(i) = LibFileTools.GetLocalPath(CStr(fullPaths(i)), , returnInputOnFail)
-            If LenB(res(i)) = 0 Then res(i) = CVErr(xlErrNA)
+            If IsError(fullPaths(i)) Or IsEmpty(fullPaths(i)) Then
+                res(i) = CVErr(xlErrNA)
+            Else
+                res(i) = LibFileTools.GetLocalPath(CStr(fullPaths(i)), , returnInputOnFail)
+                If LenB(res(i)) = 0 Then res(i) = CVErr(xlErrNA)
+            End If
         Next i
     Case 2
         ReDim res(LBound(fullPaths, 1) To UBound(fullPaths, 1) _
                 , LBound(fullPaths, 2) To UBound(fullPaths, 2))
         For i = LBound(fullPaths, 1) To UBound(fullPaths, 1)
             For j = LBound(fullPaths, 2) To UBound(fullPaths, 2)
-                res(i, j) = LibFileTools.GetLocalPath(CStr(fullPaths(i, j)), , returnInputOnFail)
-                If LenB(res(i, j)) = 0 Then res(i, j) = CVErr(xlErrNA)
+                If IsError(fullPaths(i, j)) Or IsEmpty(fullPaths(i, j)) Then
+                    res(i, j) = CVErr(xlErrNA)
+                Else
+                    res(i, j) = LibFileTools.GetLocalPath(CStr(fullPaths(i, j)), , returnInputOnFail)
+                    If LenB(res(i, j)) = 0 Then res(i, j) = CVErr(xlErrNA)
+                End If
             Next j
         Next i
     Case Else
@@ -228,7 +236,7 @@ Public Function REMOTE_PATH(ByRef fullPaths As Variant _
         Exit Function
     End If
     '
-    Dim res() As String
+    Dim res() As Variant
     Dim i As Long
     Dim j As Long
     '
@@ -236,16 +244,24 @@ Public Function REMOTE_PATH(ByRef fullPaths As Variant _
     Case 1
         ReDim res(LBound(fullPaths) To UBound(fullPaths))
         For i = LBound(fullPaths) To UBound(fullPaths)
-            res(i) = LibFileTools.GetRemotePath(CStr(fullPaths(i)), , returnInputOnFail)
-            If LenB(res(i)) = 0 Then res(i) = CVErr(xlErrNA)
+            If IsError(fullPaths(i)) Or IsEmpty(fullPaths(i)) Then
+                res(i) = CVErr(xlErrNA)
+            Else
+                res(i) = LibFileTools.GetRemotePath(CStr(fullPaths(i)), , returnInputOnFail)
+                If LenB(res(i)) = 0 Then res(i) = CVErr(xlErrNA)
+            End If
         Next i
     Case 2
         ReDim res(LBound(fullPaths, 1) To UBound(fullPaths, 1) _
                 , LBound(fullPaths, 2) To UBound(fullPaths, 2))
         For i = LBound(fullPaths, 1) To UBound(fullPaths, 1)
             For j = LBound(fullPaths, 2) To UBound(fullPaths, 2)
-                res(i, j) = LibFileTools.GetRemotePath(CStr(fullPaths(i, j)), , returnInputOnFail)
-                If LenB(res(i, j)) = 0 Then res(i, j) = CVErr(xlErrNA)
+                If IsError(fullPaths(i, j)) Or IsEmpty(fullPaths(i, j)) Then
+                    res(i, j) = CVErr(xlErrNA)
+                Else
+                    res(i, j) = LibFileTools.GetRemotePath(CStr(fullPaths(i, j)), , returnInputOnFail)
+                    If LenB(res(i, j)) = 0 Then res(i, j) = CVErr(xlErrNA)
+                End If
             Next j
         Next i
     Case Else
