@@ -967,16 +967,28 @@ Public Function DeleteFolder(ByRef folderPath As String _
     On Error Resume Next
     RmDir folderPath 'Assume the folder is empty
     DeleteFolder = (Err.Number = 0)
+    On Error GoTo 0
     If DeleteFolder Then Exit Function
     '
     #If Windows Then
-        Err.Clear
-        GetFSO.DeleteFolder folderPath, True
-        DeleteFolder = (Err.Number = 0)
+        DeleteFolder = CBool(RemoveDirectoryW(StrPtr(folderPath)))
         If DeleteFolder Then Exit Function
     #End If
-    On Error GoTo 0
+    '
     If Not deleteContents Then Exit Function
+    #If Windows Then
+        Dim fixedPath As String
+        '
+        'Strip any trailing separator
+        fixedPath = BuildPath(folderPath, vbNullString)
+        fixedPath = Left$(fixedPath, Len(fixedPath) - 1)
+        '
+        On Error Resume Next
+        GetFSO.DeleteFolder fixedPath, True
+        DeleteFolder = (Err.Number = 0)
+        On Error GoTo 0
+        If DeleteFolder Then Exit Function
+    #End If
     '
     Dim collFolders As Collection
     Dim i As Long
@@ -3366,7 +3378,7 @@ Private Function OpenSQLiteReader(ByRef dbPath As String _
     End If
     '
     rdr.pageSize = bHdr(16) * 256& + bHdr(17)
-    If rdr.pageSize = 1 Then rdr.pageSize = 65536&
+    If rdr.pageSize = 1 Then rdr.pageSize = 65536
     If rdr.pageSize < 512 Or (rdr.pageSize And (rdr.pageSize - 1)) <> 0 Then
         Err.Raise vbErrInvalidFormatInResourceFile, "OpenSQLiteReader"
     End If
@@ -3791,20 +3803,20 @@ Private Function ReadSQLiteVarint(ByRef buf() As Byte _
                                 , ByRef pos As Long) As Double
     Dim i As Long
     Dim b As Long
-    Dim val As Double
+    Dim d As Double
     '
     For i = 1 To 8
         b = buf(pos)
         pos = pos + 1
-        val = val * 128# + (b And &H7F&)
+        d = d * 128# + (b And &H7F&)
         If (b And &H80&) = 0 Then
-            ReadSQLiteVarint = val
+            ReadSQLiteVarint = d
             Exit Function
         End If
     Next i
     b = buf(pos)
     pos = pos + 1
-    ReadSQLiteVarint = val * 256# + b
+    ReadSQLiteVarint = d * 256# + b
 End Function
 Private Function DecodeSQLiteText(ByRef bPay() As Byte _
                                 , ByRef sPay As String _
