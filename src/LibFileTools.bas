@@ -2110,13 +2110,13 @@ End Function
 
 Public Function DecodeURL(ByRef odWebPath As String) As String
     Static nibbleMap(0 To 255) As Long 'Nibble: 0 to F. Byte: 00 to FF
-    Static charMap(0 To 255) As String
+    Static charMap(0 To 127) As String
     Dim i As Long
     '
     If nibbleMap(0) = 0 Then
         For i = 0 To 255
             nibbleMap(i) = -256 'To force invalid character code
-            charMap(i) = ChrW$(i)
+            If i < &H80 Then charMap(i) = ChrW$(i)
         Next i
         For i = 0 To 9
             nibbleMap(Asc(CStr(i))) = i
@@ -2136,8 +2136,12 @@ Public Function DecodeURL(ByRef odWebPath As String) As String
     Dim j As Long
     Dim diff As Long
     Dim chunkLen As Long
+    Dim u8() As Byte
+    Dim ub As Long
+    Dim u As Long
+    Dim s As String
     '
-    i = InStrB(1, odWebPath, "%")
+    i = InStr(1, odWebPath, "%") * 2 - 1
     Do While i > 0 And i < maxFind
         codeW = nibbleMap(b(i + 1)) * &H10& + nibbleMap(b(i + 3))
         If codeW > 0 And b(i + 2) = 0 And b(i + 4) = 0 Then
@@ -2147,13 +2151,37 @@ Public Function DecodeURL(ByRef odWebPath As String) As String
                     MidB$(DecodeURL, j - diff) = MidB$(odWebPath, j, chunkLen)
                 End If
             End If
-            MidB$(DecodeURL, i - diff) = charMap(codeW)
+            If codeW < &H80 Then
+                MidB$(DecodeURL, i - diff) = charMap(codeW)
+                diff = diff + 4
+            Else
+                If ub = 0 Then
+                    ub = 3
+                    ReDim u8(0 To ub)
+                ElseIf u > ub Then
+                    ub = u * 2 + 1
+                    ReDim Preserve u8(0 To ub)
+                End If
+                u8(u) = codeW
+                u = u + 1
+                diff = diff + 6
+            End If
             i = i + 4
             j = i + 2
-            diff = diff + 4
         End If
-        i = InStrB(i + 2, odWebPath, "%")
+        i = InStr(i \ 2 + 2, odWebPath, "%") * 2 - 1
+        If u > 0 And j < i Then
+            s = ConvertText(LeftB$(u8, u), codeUTF16LE, codeUTF8)
+            MidB$(DecodeURL, j - diff) = s
+            diff = diff - LenB(s)
+            u = 0
+        End If
     Loop
+    If u > 0 Then
+        s = ConvertText(LeftB$(u8, u), codeUTF16LE, codeUTF8)
+        MidB$(DecodeURL, j - diff) = s
+        diff = diff - LenB(s)
+    End If
     If diff > 0 Then
         chunkLen = pathLen * 2 + 1 - j
         If chunkLen > 0 Then
