@@ -1150,38 +1150,74 @@ Public Function FixPathSeparators(ByRef pathToFix As String) As String
     Const ps As String = PATH_SEPARATOR
     Dim resultPath As String
     Dim isUNC As Boolean
+    Dim minLen As Long
+    Dim sepIndex As Long
+    Dim i As Long
+    Dim j As Long
     '
     If LenB(pathToFix) = 0 Then Exit Function
     #If Mac Then
         resultPath = Replace(pathToFix, "\", ps)
+        If LCase$(Left$(resultPath, 7)) = "file://" Then
+            resultPath = Mid$(resultPath, 8)
+        End If
+        minLen = 1
     #Else
         resultPath = Replace(pathToFix, "/", ps)
-        If Left$(resultPath, 4) = "\\?\" Then
-            If Mid$(resultPath, 5, 4) = "UNC\" Then
+        '
+        'Normalize file:// URIs before checking device prefixes or UNC
+        If LCase$(Left$(resultPath, 5)) = "file:" Then
+            resultPath = Mid$(resultPath, 6)
+            If Left$(resultPath, 5) = "\\\\\" Then
+                resultPath = Mid$(resultPath, 4) 'file://///host/share -> \\host\share
+            ElseIf Left$(resultPath, 3) = "\\\" Then
+                resultPath = Mid$(resultPath, 4) 'file:///C:/path -> C:\path
+            End If
+        End If
+        '
+        'Strip Win32 device namespace prefixes (\\?\ and \\.\)
+        If Left$(resultPath, 4) = "\\?\" Or Left$(resultPath, 4) = "\\.\" Then
+            If LCase$(Mid$(resultPath, 5, 4)) = "unc\" Then
                 Mid$(resultPath, 7, 1) = "\"
                 resultPath = Mid$(resultPath, 7)
             Else
                 resultPath = Mid$(resultPath, 5)
             End If
         End If
+        '
         isUNC = (Left$(resultPath, 2) = "\\")
     #End If
     '
     Const fCurrent As String = ps & "." & ps
     Const fParent As String = ps & ".." & ps
-    Dim sepIndex As Long
-    Dim i As Long: i = 0
     '
-    'Remove any current folder references
+    'Remove any current folder references (\.\ or trailing \.)
+    i = 0
     Do
         i = InStr(i + 1, resultPath, fCurrent)
-        If i = 0 Then i = InStr(Len(resultPath) - 1, resultPath, ps & ".")
+        If i = 0 Then
+            j = Len(resultPath)
+            If j > 1 Then i = InStr(j - 1, resultPath, ps & ".")
+        End If
         If i > 0 Then Mid$(resultPath, i + 1, 1) = ps
     Loop Until i = 0
     '
     FixPathSeparators = RemoveDuplicatePS(resultPath, isUNC)
     '
-    'Remove any parent folder references
+    'Calculate the root boundary that ".." cannot traverse past
+    #If Windows Then
+        If isUNC Then
+            sepIndex = InStr(3, FixPathSeparators, ps)
+            If sepIndex > 0 Then
+                minLen = InStr(sepIndex + 1, FixPathSeparators, ps)
+            End If
+            If minLen = 0 Then minLen = Len(FixPathSeparators) + 1
+        Else
+            minLen = 3
+        End If
+    #End If
+    '
+    'Remove any parent folder references (\..\ or trailing \..)
     i = 1
     Do
         i = InStr(i, FixPathSeparators, fParent)
@@ -1190,10 +1226,14 @@ Public Function FixPathSeparators(ByRef pathToFix As String) As String
         End If
         If i > 1 Then
             sepIndex = InStrRev(FixPathSeparators, ps, i - 1)
-            If sepIndex < 3 Then sepIndex = i
-            FixPathSeparators = Left$(FixPathSeparators, sepIndex) _
-                              & Mid$(FixPathSeparators, i + 4)
-            If sepIndex < i Then i = i - sepIndex
+            If sepIndex < minLen Then
+                FixPathSeparators = Left$(FixPathSeparators, i) _
+                                  & Mid$(FixPathSeparators, i + 4)
+            Else
+                FixPathSeparators = Left$(FixPathSeparators, sepIndex) _
+                                  & Mid$(FixPathSeparators, i + 4)
+                i = sepIndex
+            End If
         End If
     Loop Until i <= 1
 End Function
