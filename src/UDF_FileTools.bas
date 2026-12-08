@@ -74,7 +74,9 @@ Public Function IS_FILE(ByRef filePaths As Variant) As Variant
     '
     On Error GoTo ErrorHandler
     If Not IsArray(filePaths) Then
-        IS_FILE = LibFileTools.IsFile(CStr(filePaths))
+        If Not (IsError(filePaths) Or IsEmpty(filePaths)) Then
+            IS_FILE = LibFileTools.IsFile(CStr(filePaths))
+        End If
         Exit Function
     End If
     '
@@ -122,7 +124,9 @@ Public Function IS_FOLDER(ByRef folderPaths As Variant) As Variant
     '
     On Error GoTo ErrorHandler
     If Not IsArray(folderPaths) Then
-        IS_FOLDER = LibFileTools.IsFolder(CStr(folderPaths))
+        If Not (IsError(folderPaths) Or IsEmpty(folderPaths)) Then
+            IS_FOLDER = LibFileTools.IsFolder(CStr(folderPaths))
+        End If
         Exit Function
     End If
     '
@@ -171,8 +175,12 @@ Public Function LOCAL_PATH(ByRef fullPaths As Variant _
     '
     On Error GoTo ErrorHandler
     If Not IsArray(fullPaths) Then
-        LOCAL_PATH = LibFileTools.GetLocalPath(CStr(fullPaths), , returnInputOnFail)
-        If LenB(LOCAL_PATH) = 0 Then LOCAL_PATH = CVErr(xlErrNA)
+        If IsError(fullPaths) Then
+            LOCAL_PATH = CVErr(xlErrNA)
+        Else
+            LOCAL_PATH = LibFileTools.GetLocalPath(CStr(fullPaths), , returnInputOnFail)
+            If LenB(LOCAL_PATH) = 0 Then LOCAL_PATH = CVErr(xlErrNA)
+        End If
         Exit Function
     End If
     '
@@ -231,8 +239,12 @@ Public Function REMOTE_PATH(ByRef fullPaths As Variant _
     '
     On Error GoTo ErrorHandler
     If Not IsArray(fullPaths) Then
-        REMOTE_PATH = LibFileTools.GetRemotePath(CStr(fullPaths), , returnInputOnFail)
-        If LenB(REMOTE_PATH) = 0 Then REMOTE_PATH = CVErr(xlErrNA)
+        If IsError(fullPaths) Then
+            REMOTE_PATH = CVErr(xlErrNA)
+        Else
+            REMOTE_PATH = LibFileTools.GetRemotePath(CStr(fullPaths), , returnInputOnFail)
+            If LenB(REMOTE_PATH) = 0 Then REMOTE_PATH = CVErr(xlErrNA)
+        End If
         Exit Function
     End If
     '
