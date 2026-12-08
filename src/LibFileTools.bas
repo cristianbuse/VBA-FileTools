@@ -127,7 +127,6 @@ Option Private Module
 #End If
 
 Public Enum PageCode
-    [_pcCount] = 5
     codeUTF8 = 65001
     codeUTF16LE = 1200
     codeUTF16BE = 1201
@@ -2149,30 +2148,37 @@ Private Function AlignDriveNameIfNeeded(ByRef driveName As String _
 End Function
 #End If
 
+'*******************************************************************************
+'Decodes a percent-encoded URL string (supports UTF-8 multi-byte sequences)
+'*******************************************************************************
 Public Function DecodeURL(ByRef odWebPath As String) As String
     Static nibbleMap(0 To 255) As Long 'Nibble: 0 to F. Byte: 00 to FF
     Static charMap(0 To 127) As String
-    Dim i As Long
-    '
-    If nibbleMap(0) = 0 Then
-        For i = 0 To 255
-            nibbleMap(i) = -256 'To force invalid character code
-            If i < &H80 Then charMap(i) = ChrW$(i)
-        Next i
-        For i = 0 To 9
-            nibbleMap(Asc(CStr(i))) = i
-        Next i
-        For i = 10 To 15
-            nibbleMap(i + 55) = i 'Asc("A") to Asc("F")
-            nibbleMap(i + 87) = i 'Asc("a") to Asc("f")
-        Next i
-    End If
     '
     DecodeURL = odWebPath 'Buffer
     '
-    Dim b() As Byte:     b = odWebPath
     Dim pathLen As Long: pathLen = Len(odWebPath)
     Dim maxFind As Long: maxFind = pathLen * 2 - 4
+    Dim i As Long:       i = InStr(1, odWebPath, "%") * 2 - 1
+    '
+    If i < 0 Or i >= maxFind Then Exit Function
+    If nibbleMap(0) = 0 Then
+        Dim k As Long
+        For k = 0 To 255
+            nibbleMap(k) = -256 'To force invalid character code
+            If k < &H80 Then charMap(k) = ChrW$(k)
+        Next k
+        For k = 0 To 9
+            nibbleMap(Asc(CStr(k))) = k
+        Next k
+        For k = 10 To 15
+            nibbleMap(k + 55) = k 'Asc("A") to Asc("F")
+            nibbleMap(k + 87) = k 'Asc("a") to Asc("f")
+        Next k
+    End If
+    '
+    Const percentAsc As Byte = 37 '%
+    Dim b() As Byte: b = odWebPath
     Dim codeW As Integer
     Dim j As Long
     Dim diff As Long
@@ -2181,8 +2187,10 @@ Public Function DecodeURL(ByRef odWebPath As String) As String
     Dim ub As Long
     Dim u As Long
     Dim s As String
+    #If Mac Then
+        Dim clearDesc As Boolean
+    #End If
     '
-    i = InStr(1, odWebPath, "%") * 2 - 1
     Do While i > 0 And i < maxFind
         codeW = nibbleMap(b(i + 1)) * &H10& + nibbleMap(b(i + 3))
         If codeW > 0 And b(i + 2) = 0 And b(i + 4) = 0 Then
@@ -2196,39 +2204,48 @@ Public Function DecodeURL(ByRef odWebPath As String) As String
                 MidB$(DecodeURL, i - diff) = charMap(codeW)
                 diff = diff + 4
             Else
-                If ub = 0 Then
-                    ub = 3
-                    ReDim u8(0 To ub)
-                ElseIf u > ub Then
-                    ub = u * 2 + 1
-                    ReDim Preserve u8(0 To ub)
-                End If
-                u8(u) = codeW
-                u = u + 1
-                diff = diff + 6
+                u = 0
+                Do
+                    If ub = 0 Then
+                        ub = 3
+                        ReDim u8(0 To ub)
+                    ElseIf u > ub Then
+                        ub = u * 2 + 1
+                        ReDim Preserve u8(0 To ub)
+                    End If
+                    u8(u) = codeW
+                    u = u + 1
+                    i = i + 6
+                    If i >= maxFind Then Exit Do
+                    If b(i - 1) <> percentAsc Or b(i) <> 0 Then Exit Do
+                    codeW = nibbleMap(b(i + 1)) * &H10& + nibbleMap(b(i + 3))
+                Loop While codeW >= &H80 And b(i + 2) = 0 And b(i + 4) = 0
+                #If Mac Then
+                    If Not clearDesc Then
+                        clearDesc = (m_conversionDescriptors.Count = 0)
+                    End If
+                    s = ConvertText(LeftB$(u8, u), codeUTF16LE, codeUTF8, True)
+                #Else
+                    s = ConvertText(LeftB$(u8, u), codeUTF16LE, codeUTF8)
+                #End If
+                If LenB(s) > 0 Then MidB$(DecodeURL, i - u * 6 - diff) = s
+                diff = diff + u * 6 - LenB(s)
+                i = i - 6
             End If
             i = i + 4
             j = i + 2
         End If
         i = InStr(i \ 2 + 2, odWebPath, "%") * 2 - 1
-        If u > 0 And j < i Then
-            s = ConvertText(LeftB$(u8, u), codeUTF16LE, codeUTF8)
-            MidB$(DecodeURL, j - diff) = s
-            diff = diff - LenB(s)
-            u = 0
-        End If
     Loop
-    If u > 0 Then
-        s = ConvertText(LeftB$(u8, u), codeUTF16LE, codeUTF8)
-        MidB$(DecodeURL, j - diff) = s
-        diff = diff - LenB(s)
-    End If
+    #If Mac Then
+        If clearDesc Then ClearConversionDescriptors
+    #End If
     If diff > 0 Then
         chunkLen = pathLen * 2 + 1 - j
         If chunkLen > 0 Then
             MidB$(DecodeURL, j - diff) = MidB$(odWebPath, j, chunkLen)
         End If
-        DecodeURL = Left$(DecodeURL, pathLen - diff / 2)
+        DecodeURL = Left$(DecodeURL, pathLen - diff \ 2)
     End If
 End Function
 
