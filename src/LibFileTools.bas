@@ -574,6 +574,7 @@ Private Function BrowseFilesAPI(ByRef initialPath As String _
         '
         .nMaxFile = &H100000
         buffFiles = Space$(.nMaxFile)
+        Mid$(buffFiles, 1, 1) = vbNullChar 'Must be NULL if init not necessary
         .lpstrFile = StrPtr(buffFiles)
         .lpstrInitialDir = StrPtr(initialPath)
         .lpstrTitle = StrPtr(dialogTitle)
@@ -607,7 +608,7 @@ Private Function BrowseFilesAPI(ByRef initialPath As String _
                 Else
                     temp = BuildPath(temp, vbNullString) 'Parent folder
                     Do
-                        resultPaths.Add temp & Mid$(buffFiles, i + 1, j - i)
+                        resultPaths.Add temp & Mid$(buffFiles, i + 1, j - i - 1)
                         i = j
                         j = InStr(i + 1, buffFiles, vbNullChar)
                     Loop Until j = i + 1
