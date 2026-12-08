@@ -2262,14 +2262,24 @@ Private Function GetOneDriveLocalPath(ByVal odWebPath As String _
     '
     Dim collMatches As New Collection
     Dim bestMatch As Long
+    Dim deepestBiz As Long
+    Dim minWebLen As Long
+    Dim webLen As Long
     Dim mainIndex As Long
     Dim i As Long
     '
     ReadODProviders rebuildCache
     For i = 1 To m_providers.pCount
-        If StrCompLeft(odWebPath, m_providers.arr(i).webPath, vbTextCompare) = 0 Then
+        If IsPathInRoot(odWebPath, m_providers.arr(i).webPath) Then
             If m_providers.arr(i).isBusiness Then
                 collMatches.Add i
+                webLen = Len(m_providers.arr(i).webPath)
+                If minWebLen = 0 Or webLen < minWebLen Then minWebLen = webLen
+                If deepestBiz = 0 Then
+                    deepestBiz = i
+                ElseIf webLen > Len(m_providers.arr(deepestBiz).webPath) Then
+                    deepestBiz = i
+                End If
                 If m_providers.arr(i).isMain Then
                     mainIndex = m_providers.arr(i).accountIndex
                 End If
@@ -2282,6 +2292,7 @@ Private Function GetOneDriveLocalPath(ByVal odWebPath As String _
         End If
     Next i
     '
+    Dim rPart As String
     If bestMatch = 0 Then
         Select Case collMatches.Count
         Case 0: Exit Function
@@ -2289,8 +2300,6 @@ Private Function GetOneDriveLocalPath(ByVal odWebPath As String _
         Case Else
             Dim pos As Long: pos = Len(odWebPath) + 1
             Dim tempPath As String
-            Dim webPath As String
-            Dim rPart As String
             Dim localPath As String
             Dim v As Variant
             Do
@@ -2303,36 +2312,38 @@ Private Function GetOneDriveLocalPath(ByVal odWebPath As String _
                         If IsFolder(localPath) Then
                             If bestMatch = 0 Or .isMain Then
                                 bestMatch = v
-                            Else
-                                If IsBetterMatch(m_providers.arr(bestMatch) _
+                            ElseIf IsBetterMatch(m_providers.arr(bestMatch) _
                                                , m_providers.arr(v) _
                                                , mainIndex _
                                                , localPath) Then
-                                    bestMatch = v
-                                End If
+                                bestMatch = v
                             End If
                         End If
                     End With
                 Next v
-            Loop Until bestMatch > 0
+            Loop Until bestMatch > 0 Or pos < minWebLen
+            If bestMatch = 0 Then bestMatch = deepestBiz
         End Select
     End If
     With m_providers.arr(bestMatch)
-        rPart = Mid$(odWebPath, Len(.webPath) + 1)
-        GetOneDriveLocalPath = BuildPath(.mountPoint, rPart)
+        If Len(odWebPath) < Len(.webPath) Then 'Exact root without trailing /
+            GetOneDriveLocalPath = Left$(.mountPoint, Len(.mountPoint) - 1)
+        Else
+            rPart = Mid$(odWebPath, Len(.webPath) + 1)
+            GetOneDriveLocalPath = BuildPath(.mountPoint, rPart)
+        End If
     End With
 End Function
-Private Function StrCompLeft(ByRef s1 As String _
-                           , ByRef s2 As String _
-                           , ByVal compareMethod As VbCompareMethod) As Long
-    If LenB(s1) = 0 Or LenB(s2) = 0 Then
-        StrCompLeft = -CLng(LenB(s1) = 0) + CLng(LenB(s2) = 0)
-        Exit Function
-    End If
-    If Len(s1) > Len(s2) Then
-        StrCompLeft = StrComp(Left$(s1, Len(s2)), s2, compareMethod)
-    Else
-        StrCompLeft = StrComp(s1, Left$(s2, Len(s1)), compareMethod)
+Private Function IsPathInRoot(ByRef fullPath As String _
+                            , ByRef rootPath As String) As Boolean
+    Dim rootLen As Long: rootLen = Len(rootPath)
+    If rootLen < 2 Then Exit Function
+    '
+    Dim pathLen As Long: pathLen = Len(fullPath)
+    If pathLen >= rootLen Then
+        IsPathInRoot = (StrComp(Left$(fullPath, rootLen), rootPath, vbTextCompare) = 0)
+    ElseIf pathLen = rootLen - 1 Then
+        IsPathInRoot = (StrComp(fullPath, Left$(rootPath, pathLen), vbTextCompare) = 0)
     End If
 End Function
 Private Function IsBetterMatch(ByRef lastProvider As ONEDRIVE_PROVIDER _
@@ -2366,7 +2377,7 @@ Private Function GetOneDriveWebPath(ByRef odLocalPath As String _
     ReadODProviders rebuildCache
     For i = 1 To m_providers.pCount
         localPath = m_providers.arr(i).mountPoint
-        If StrCompLeft(fixedPath, localPath, vbTextCompare) = 0 Then
+        If IsPathInRoot(fixedPath, localPath) Then
             If bestMatch = 0 Then
                 bestMatch = i
             ElseIf Len(localPath) > Len(m_providers.arr(bestMatch).mountPoint) _
