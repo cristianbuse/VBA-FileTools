@@ -3214,6 +3214,7 @@ End Sub
 Private Sub ReadDirsFromDat(ByRef filePath As String, ByRef outdirs As DirsInfo)
     Dim fileNumber As Long: fileNumber = FreeFile()
     '
+    On Error GoTo CleanUp
     Open filePath For Binary Access Read As #fileNumber
     Dim size As Long: size = LOF(fileNumber)
     If size = 0 Then GoTo CloseFile
@@ -3221,7 +3222,7 @@ Private Sub ReadDirsFromDat(ByRef filePath As String, ByRef outdirs As DirsInfo)
     Const hCheckSize As Long = 8
     Const idSize As Long = 39
     Const fNameOffset As Long = 121
-    Const checkToName As Long = hCheckSize + idSize + fNameOffset + fNameOffset
+    Const toName As Long = hCheckSize + idSize + fNameOffset
     Const chunkSize As Long = &H100000 '1MB
     Const maxDirName As Long = 255
     #If Mac Then
@@ -3230,7 +3231,8 @@ Private Sub ReadDirsFromDat(ByRef filePath As String, ByRef outdirs As DirsInfo)
         Const nameEnd As String = vbNullChar
     #End If
     '
-    Dim b(1 To chunkSize) As Byte
+    Dim b() As Byte
+    Dim curSize As Long
     Dim s As String
     Dim lastRecord As Long
     Dim i As Long
@@ -3262,10 +3264,13 @@ Private Sub ReadDirsFromDat(ByRef filePath As String, ByRef outdirs As DirsInfo)
                 lastFileChange = currFileChange
                 lastRecord = 1
             End If
+            curSize = Clamp(size - lastRecord + 1, 0, chunkSize)
+            If curSize <= toName Then Exit Do
+            If lastRecord = 1 Or curSize <> chunkSize Then ReDim b(1 To curSize)
             Get fileNumber, lastRecord, b
             s = b
             i = InStrB(stepSize + 1, s, hCheck)
-            Do While i > 0 And i < chunkSize - checkToName
+            Do While i > 0 And i <= curSize - toName
                 If MidB$(s, i - stepSize, 1) = hFolder Then
                     i = i + hCheckSize
                     bytes = Clamp(InStrB(i, s, vbNullByte) - i, 0, idSize)
@@ -3290,8 +3295,8 @@ Private Sub ReadDirsFromDat(ByRef filePath As String, ByRef outdirs As DirsInfo)
                         #Else
                             If bytes > maxDirName * 2 Then bytes = maxDirName * 2
                         #End If
-                        If bytes < 0 Or i + bytes - 1 > chunkSize Then 'Next chunk
-                            i = i - checkToName
+                        If bytes < 0 Or i + bytes - 1 > curSize Then 'Next chunk
+                            i = i - toName
                             Exit Do
                         End If
                         dirName = MidB$(s, i, bytes)
@@ -3300,27 +3305,33 @@ Private Sub ReadDirsFromDat(ByRef filePath As String, ByRef outdirs As DirsInfo)
                                                    , codeUTF32LE, True)
                         #End If
                         With outdirs
-                            .dirCount = .dirCount + 1
-                            If .dirCount > .dirUBound Then
-                                .dirUBound = .dirUBound * 2
-                                ReDim Preserve .arrDirs(1 To .dirUBound)
+                            On Error Resume Next
+                            .idToIndex.Add .dirCount + 1, dirID
+                            If Err.Number = 0 Then
+                                .dirCount = .dirCount + 1
+                                If .dirCount > .dirUBound Then
+                                    .dirUBound = .dirUBound * 2
+                                    ReDim Preserve .arrDirs(1 To .dirUBound)
+                                End If
+                                With .arrDirs(.dirCount)
+                                    .dirID = dirID
+                                    .dirName = dirName
+                                    .parentID = parentID
+                                End With
                             End If
-                            .idToIndex.Add .dirCount, dirID
-                            With outdirs.arrDirs(.dirCount)
-                                .dirID = dirID
-                                .dirName = dirName
-                                .parentID = parentID
-                            End With
+                            On Error GoTo CleanUp
                         End With
                     End If
                 End If
                 i = InStrB(i + 1, s, hCheck)
             Loop
-            lastRecord = lastRecord + chunkSize - stepSize
+            If lastRecord + curSize > size Then Exit Do
             If i > stepSize Then
-                lastRecord = lastRecord - chunkSize + (i \ 2) * 2
+                lastRecord = lastRecord - stepSize + ((i - 1) \ 2) * 2
+            Else
+                lastRecord = lastRecord + curSize - stepSize
             End If
-        Loop Until lastRecord > size
+        Loop
         If outdirs.dirCount > 0 Then Exit For
     Next stepSize
     If outdirs.dirCount > 0 Then
@@ -3328,6 +3339,15 @@ Private Sub ReadDirsFromDat(ByRef filePath As String, ByRef outdirs As DirsInfo)
     End If
 CloseFile:
     Close #fileNumber
+Exit Sub
+CleanUp:
+    Dim errNum As Long:    errNum = Err.Number
+    Dim errSrc As String:  errSrc = Err.Source
+    Dim errDesc As String: errDesc = Err.Description
+    On Error Resume Next
+    Close #fileNumber
+    On Error GoTo 0
+    Err.Raise errNum, errSrc, errDesc
 End Sub
 Private Function Clamp(ByVal v As Long, ByVal lowB As Long, uppB As Long) As Long
     If v < lowB Then
@@ -4148,6 +4168,7 @@ Public Sub ReadBytes(ByRef filePath As String, ByRef result() As Byte)
     '
     Dim fileNumber As Long: fileNumber = FreeFile()
     '
+    On Error GoTo CleanUp
     Open filePath For Binary Access Read As #fileNumber
     Dim size As Long: size = LOF(fileNumber)
     If size > 0 Then
@@ -4157,6 +4178,15 @@ Public Sub ReadBytes(ByRef filePath As String, ByRef result() As Byte)
         Erase result
     End If
     Close #fileNumber
+Exit Sub
+CleanUp:
+    Dim errNum As Long:    errNum = Err.Number
+    Dim errSrc As String:  errSrc = Err.Source
+    Dim errDesc As String: errDesc = Err.Description
+    On Error Resume Next
+    Close #fileNumber
+    On Error GoTo 0
+    Err.Raise errNum, errSrc, errDesc
 End Sub
 
 '*******************************************************************************
