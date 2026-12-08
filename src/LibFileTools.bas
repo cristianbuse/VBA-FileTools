@@ -1168,10 +1168,12 @@ Public Function FixPathSeparators(ByRef pathToFix As String) As String
         'Normalize file:// URIs before checking device prefixes or UNC
         If LCase$(Left$(resultPath, 5)) = "file:" Then
             resultPath = Mid$(resultPath, 6)
-            If Left$(resultPath, 5) = "\\\\\" Then
-                resultPath = Mid$(resultPath, 4) 'file://///host/share -> \\host\share
-            ElseIf Left$(resultPath, 3) = "\\\" Then
+            If Left$(resultPath, 3) = "\\\" And Mid$(resultPath, 4, 1) <> "\" Then
                 resultPath = Mid$(resultPath, 4) 'file:///C:/path -> C:\path
+            ElseIf Left$(resultPath, 2) = "\\" And Mid$(resultPath, 4, 1) = ":" Then
+                resultPath = Mid$(resultPath, 3) 'file://C:/path -> C:\path
+            ElseIf Left$(resultPath, 1) = "\" And Mid$(resultPath, 3, 1) = ":" Then
+                resultPath = Mid$(resultPath, 2) 'file:/C:/path -> C:\path
             End If
         End If
         '
@@ -1224,8 +1226,12 @@ Public Function FixPathSeparators(ByRef pathToFix As String) As String
         If i = 0 And Len(FixPathSeparators) > 2 Then
             i = InStr(Len(FixPathSeparators) - 2, FixPathSeparators, ps & "..")
         End If
-        If i > 1 Then
-            sepIndex = InStrRev(FixPathSeparators, ps, i - 1)
+        If i > 0 Then
+            If i > 1 Then
+                sepIndex = InStrRev(FixPathSeparators, ps, i - 1)
+            Else
+                sepIndex = 0
+            End If
             If sepIndex < minLen Then
                 FixPathSeparators = Left$(FixPathSeparators, i) _
                                   & Mid$(FixPathSeparators, i + 4)
@@ -1235,7 +1241,7 @@ Public Function FixPathSeparators(ByRef pathToFix As String) As String
                 i = sepIndex
             End If
         End If
-    Loop Until i <= 1
+    Loop Until i = 0
 End Function
 
 '*******************************************************************************
