@@ -709,7 +709,7 @@ Public Function ConvertText(ByRef textToConvert As String _
                           , ByVal toCode As PageCode _
                           , ByVal fromCode As PageCode) As String
 #End If
-    If toCode = fromCode Then
+    If LenB(textToConvert) = 0 Or (toCode = fromCode) Then
         ConvertText = textToConvert
         Exit Function
     End If
@@ -730,7 +730,11 @@ Public Function ConvertText(ByRef textToConvert As String _
         If Not cdFound Then
             cd = iconv_open(StrPtr(PageCodeToText(toCode)) _
                           , StrPtr(PageCodeToText(fromCode)))
+            If cd = -1 Then Exit Function
             If persistDescriptor Then m_conversionDescriptors.Add cd, cdKey
+        Else
+            Dim nullPtr As LongPtr
+            iconv cd, nullPtr, nullPtr, nullPtr, nullPtr 'Reset shift state
         End If
         If iconv(cd, inBuf, inBytesLeft, outBuf, outBytesLeft) <> -1 Then
             ConvertText = LeftB$(buffer, LenB(buffer) - CLng(outBytesLeft))
@@ -771,17 +775,25 @@ End Function
 #Else
 Private Function EncodeToUTF16LE(ByRef textToConvert As String _
                                , ByVal fromCode As PageCode) As String
+    If fromCode = codeUTF16BE Then
+        EncodeToUTF16LE = SwapUTF16Bytes(textToConvert)
+        Exit Function
+    End If
     Dim charCount As Long
     charCount = MultiByteToWideChar(fromCode, 0, StrPtr(textToConvert) _
                                   , LenB(textToConvert), 0, 0)
     If charCount = 0 Then Exit Function
-
+    '
     EncodeToUTF16LE = Space$(charCount)
     MultiByteToWideChar fromCode, 0, StrPtr(textToConvert) _
                       , LenB(textToConvert), StrPtr(EncodeToUTF16LE), charCount
 End Function
 Private Function EncodeFromUTF16LE(ByRef textToConvert As String _
                                  , ByVal toCode As PageCode) As String
+    If toCode = codeUTF16BE Then
+        EncodeFromUTF16LE = SwapUTF16Bytes(textToConvert)
+        Exit Function
+    End If
     Dim byteCount As Long
     byteCount = WideCharToMultiByte(toCode, 0, StrPtr(textToConvert) _
                                   , Len(textToConvert), 0, 0, 0, 0)
@@ -793,6 +805,21 @@ Private Function EncodeFromUTF16LE(ByRef textToConvert As String _
     End If
     WideCharToMultiByte toCode, 0, StrPtr(textToConvert), Len(textToConvert) _
                       , StrPtr(EncodeFromUTF16LE), byteCount, 0, 0
+End Function
+
+Private Function SwapUTF16Bytes(ByRef s As String) As String
+    Dim bLen As Long: bLen = LenB(s)
+    If (bLen = 0) Or (bLen Mod 2 = 1) Then Exit Function
+    '
+    Dim b() As Byte: b = s
+    Dim t As Byte
+    Dim i As Long
+    For i = 0 To bLen - 2 Step 2
+        t = b(i)
+        b(i) = b(i + 1)
+        b(i + 1) = t
+    Next i
+    SwapUTF16Bytes = b
 End Function
 #End If
 
