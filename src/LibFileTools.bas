@@ -433,6 +433,11 @@ Private Type ONEDRIVE_ACCOUNTS_INFO
     pCount As Long
     isSet As Boolean
 End Type
+Private Type INI_SCOPE_LINE
+    tagGroup As Long
+    scopeKey As Long
+    lineText As String
+End Type
 
 Private Type DirInfo
     dirID As String
@@ -449,8 +454,11 @@ End Type
 Private Type SQLITE_DB_READER
     dbFileNum As Long
     walFileNum As Long
+    dbTempPath As String
+    walTempPath As String
     pageSize As Long
     usableSize As Long
+    dbMaxPage As Long
     maxVisitPages As Long
     walOffsets() As Long
     walMaxPage As Long
@@ -521,12 +529,20 @@ Public Function BrowseForFiles(Optional ByRef initialPath As String _
     '
     With filePicker
         If LenB(dialogTitle) > 0 Then .Title = dialogTitle Else .Title = vbNullString
-        If LenB(initialPath) > 0 Then .InitialFileName = initialPath
+        If LenB(initialPath) > 0 Then
+            If IsFolder(initialPath) Then
+                .InitialFileName = BuildPath(initialPath, vbNullString)
+            Else
+                .InitialFileName = initialPath
+            End If
+        End If
         .allowMultiSelect = allowMultiFiles
         .filters.Clear
         If LenB(filterExtensions) > 0 Then
+            Dim desc As String: desc = filterDesc
+            If LenB(desc) = 0 Then desc = filterExtensions
             On Error Resume Next
-            .filters.Add filterDesc, filterExtensions
+            .filters.Add desc, filterExtensions
             On Error GoTo 0
         End If
         If .filters.Count = 0 Then .filters.Add "All Files", "*.*"
@@ -569,7 +585,11 @@ Private Function BrowseFilesAPI(ByRef initialPath As String _
             buffFilter = "All Files (*.*)" & vbNullChar & "*.*"
         Else
             temp = Replace(filterExtensions, ",", ";")
-            buffFilter = filterDesc & " (" & temp & ")" & vbNullChar & temp
+            If LenB(filterDesc) > 0 Then
+                buffFilter = filterDesc & " (" & temp & ")" & vbNullChar & temp
+            Else
+                buffFilter = temp & vbNullChar & temp
+            End If
         End If
         buffFilter = buffFilter & vbNullChar & vbNullChar
         .lpstrFilter = StrPtr(buffFilter)
@@ -620,14 +640,16 @@ Private Function BrowseFilesAPI(ByRef initialPath As String _
             End If
         ElseIf CommDlgExtendedError() = FNERR_BUFFERTOOSMALL Then
             Dim b() As Byte: b = LeftB$(buffFiles, 2)
+            Dim reqSize As Long: reqSize = b(1) * &H100& + b(0)
             '
             With ofName
-                .nMaxFile = b(1) * &H100& + b(0)
-                If .nMaxFile <= Len(buffFiles) Then
+                If reqSize <= Len(buffFiles) Then
+                    Mid$(buffFiles, 1, 1) = vbNullChar
                     mustRetry = (MsgBox("Try selecting fewer files" _
                                       , vbExclamation + vbRetryCancel _
                                       , "Insufficient memory") = vbRetry)
                 Else
+                    .nMaxFile = reqSize
                     buffFiles = Space$(.nMaxFile)
                     Mid$(buffFiles, 1, 1) = vbNullChar
                     .lpstrFile = StrPtr(buffFiles)
@@ -768,8 +790,10 @@ Public Function ConvertText(ByRef textToConvert As String _
         cdFound = (cd <> 0)
         On Error GoTo 0
         If Not cdFound Then
-            cd = iconv_open(StrPtr(PageCodeToText(toCode)) _
-                          , StrPtr(PageCodeToText(fromCode)))
+            Dim toStr As String:   toStr = PageCodeToText(toCode)
+            Dim fromStr As String: fromStr = PageCodeToText(fromCode)
+            If LenB(toStr) = 0 Or LenB(fromStr) = 0 Then Exit Function
+            cd = iconv_open(StrPtr(toStr), StrPtr(fromStr))
             If cd = -1 Then Exit Function
             If persistDescriptor Then m_conversionDescriptors.Add cd, cdKey
         Else
@@ -882,6 +906,10 @@ Public Function CopyFile(ByRef sourcePath As String _
     '
     #If Mac Then
         If failIfExists Then If IsFile(destinationPath) Then Exit Function
+        If StrComp(FixPathSeparators(sourcePath) _
+                 , FixPathSeparators(destinationPath), vbTextCompare) = 0 Then
+            Exit Function
+        End If
         '
         On Error Resume Next
         FileCopy sourcePath, destinationPath 'Copies opened files as well
@@ -897,6 +925,10 @@ Public Function CopyFile(ByRef sourcePath As String _
         Dim dstPath As String: dstPath = ToWinPathIfLong(destinationPath, MAX_FILE_PATH_LEN)
         CopyFile = CBool(CopyFileW(StrPtr(srcPath), StrPtr(dstPath), failIfExists))
         If Not CopyFile And Not failIfExists Then
+            If StrComp(FixPathSeparators(sourcePath) _
+                     , FixPathSeparators(destinationPath), vbTextCompare) = 0 Then
+                Exit Function
+            End If
             On Error Resume Next
             If Len(destinationPath) > MAX_FILE_PATH_LEN _
             Or Left$(destinationPath, 4) = "\\?\" _
@@ -918,6 +950,15 @@ Private Function ToExtendedWinPath(ByRef pathStr As String) As String
         Exit Function
     End If
     Dim cleanPath As String: cleanPath = FixPathSeparators(pathStr)
+    If Left$(cleanPath, 2) <> "\\" And Mid$(cleanPath, 2, 2) <> ":\" Then
+        If Len(cleanPath) = 2 And Right$(cleanPath, 1) = ":" Then
+            cleanPath = cleanPath & "\"
+        ElseIf LenB(cleanPath) > 0 Then
+            On Error Resume Next
+            cleanPath = GetFSO().GetAbsolutePathName(cleanPath)
+            On Error GoTo 0
+        End If
+    End If
     If Left$(cleanPath, 2) = "\\" Then
         ToExtendedWinPath = "\\?\UNC" & Mid$(cleanPath, 2)
     Else
@@ -948,10 +989,12 @@ Public Function CopyFolder(ByRef sourcePath As String _
                          , Optional ByVal includeSubFolders As Boolean = True _
                          , Optional ByVal failIfExists As Boolean = False _
                          , Optional ByVal ignoreFailedChildren As Boolean = False) As Boolean
+    If LenB(sourcePath) = 0 Or LenB(destinationPath) = 0 Then Exit Function
     If Not IsFolder(sourcePath) Then Exit Function
     '
     Dim fixedSrc As String: fixedSrc = BuildPath(sourcePath, vbNullString)
     Dim fixedDst As String: fixedDst = BuildPath(destinationPath, vbNullString)
+    If Len(fixedDst) <= 1 Then Exit Function
     If includeSubFolders Then
         If IsPathInRoot(fixedDst, fixedSrc) Then Exit Function
     ElseIf StrComp(fixedSrc, fixedDst, vbTextCompare) = 0 Then
@@ -1002,15 +1045,34 @@ End Function
 '*******************************************************************************
 Public Function CreateFolder(ByRef folderPath As String _
                            , Optional ByVal failIfExists As Boolean = False) As Boolean
+    If LenB(folderPath) = 0 Then Exit Function
     If IsFolder(folderPath) Then
         CreateFolder = Not failIfExists
         Exit Function
     End If
     '
-    Dim fullPath As String
-    '
-    fullPath = BuildPath(folderPath, vbNullString)
+    Dim fullPath As String: fullPath = BuildPath(folderPath, vbNullString)
+    If IsRootOnlyPath(fullPath) Then Exit Function
     fullPath = Left$(fullPath, Len(fullPath) - 1) 'Removing trailing separator
+    '
+    Dim minSep As Long
+    #If Mac Then
+        minSep = 2
+    #Else
+        If Left$(fullPath, 2) = "\\" Then
+            minSep = InStr(3, fullPath, PATH_SEPARATOR)
+            If minSep > 0 Then minSep = InStr(minSep + 1, fullPath, PATH_SEPARATOR)
+            If minSep = 0 Then Exit Function
+            minSep = minSep + 1
+        ElseIf Mid$(fullPath, 2, 2) = ":\" Then
+            If Not IsFolder(Left$(fullPath, 3)) Then Exit Function
+            minSep = 4
+        ElseIf Left$(fullPath, 1) = "\" Then
+            minSep = 2
+        Else
+            minSep = 1
+        End If
+    #End If
     '
     Dim sepIndex As Long
     Dim collFoldersToCreate As New Collection
@@ -1021,7 +1083,7 @@ Public Function CreateFolder(ByRef folderPath As String _
     collFoldersToCreate.Add fullPath
     Do
         sepIndex = InStrRev(fullPath, PATH_SEPARATOR)
-        If sepIndex < 3 Then Exit Do
+        If sepIndex < minSep Then Exit Do
         '
         fullPath = Left$(fullPath, sepIndex - 1)
         If IsFolder(fullPath) Then Exit Do
@@ -1039,6 +1101,26 @@ Public Function CreateFolder(ByRef folderPath As String _
     Next v
     CreateFolder = (Err.Number = 0)
     On Error GoTo 0
+End Function
+
+Private Function IsRootOnlyPath(ByRef fixedPath As String) As Boolean
+    Const ps As String = PATH_SEPARATOR
+    Dim n As Long: n = Len(fixedPath)
+    If n <= 1 Then
+        IsRootOnlyPath = True
+    #If Windows Then
+    ElseIf n = 3 And Mid$(fixedPath, 2, 2) = ":\" Then
+        IsRootOnlyPath = True
+    ElseIf Left$(fixedPath, 2) = "\\" Then
+        Dim p1 As Long: p1 = InStr(3, fixedPath, ps)
+        If p1 = 0 Or p1 = n Then
+            IsRootOnlyPath = True
+        Else
+            Dim p2 As Long: p2 = InStr(p1 + 1, fixedPath, ps)
+            IsRootOnlyPath = (p2 = 0 Or p2 = n)
+        End If
+    #End If
+    End If
 End Function
 
 '*******************************************************************************
@@ -1086,25 +1168,54 @@ Public Function DeleteFolder(ByRef folderPath As String _
         Exit Function
     End If
     '
+    Dim fixedPath As String: fixedPath = BuildPath(folderPath, vbNullString)
+    If IsRootOnlyPath(fixedPath) Then Exit Function
+    fixedPath = Left$(fixedPath, Len(fixedPath) - 1)
+    '
     On Error Resume Next
-    RmDir folderPath 'Assume the folder is empty
+    RmDir fixedPath 'Assume the folder is empty
     DeleteFolder = (Err.Number = 0)
     On Error GoTo 0
     If DeleteFolder Then Exit Function
     '
     #If Windows Then
-        DeleteFolder = CBool(RemoveDirectoryW(StrPtr(ToWinPathIfLong(folderPath, MAX_DIR_PATH_LEN))))
+        Dim remPath As String: remPath = ToWinPathIfLong(fixedPath, MAX_DIR_PATH_LEN)
+        DeleteFolder = CBool(RemoveDirectoryW(StrPtr(remPath)))
         If DeleteFolder Then Exit Function
+        If Not deleteContents Then
+            Dim fsoFld As Object
+            Dim origAttr As Long
+            On Error Resume Next
+            Set fsoFld = GetFSO().GetFolder(ToExtendedWinPath(fixedPath))
+            If Not fsoFld Is Nothing Then
+                origAttr = fsoFld.Attributes
+                If (origAttr And vbReadOnly) <> 0 Then
+                    fsoFld.Attributes = origAttr And Not vbReadOnly
+                    DeleteFolder = CBool(RemoveDirectoryW(StrPtr(remPath)))
+                    If Not DeleteFolder Then fsoFld.Attributes = origAttr
+                End If
+            End If
+            On Error GoTo 0
+            Exit Function
+        End If
+    #Else
+        If Not deleteContents Then
+            Dim macAttr As VbFileAttribute
+            On Error Resume Next
+            macAttr = GetAttr(fixedPath)
+            If Err.Number = 0 And (macAttr And vbReadOnly) <> 0 Then
+                SetAttr fixedPath, macAttr And Not vbReadOnly
+                Err.Clear
+                RmDir fixedPath
+                DeleteFolder = (Err.Number = 0)
+                If Not DeleteFolder Then SetAttr fixedPath, macAttr
+            End If
+            On Error GoTo 0
+            Exit Function
+        End If
     #End If
     '
-    If Not deleteContents Then Exit Function
     #If Windows Then
-        Dim fixedPath As String
-        '
-        'Strip any trailing separator
-        fixedPath = BuildPath(folderPath, vbNullString)
-        fixedPath = Left$(fixedPath, Len(fixedPath) - 1)
-        '
         On Error Resume Next
         GetFSO.DeleteFolder fixedPath, True
         DeleteFolder = (Err.Number = 0)
@@ -1115,12 +1226,12 @@ Public Function DeleteFolder(ByRef folderPath As String _
     Dim collFolders As Collection
     Dim i As Long
     '
-    Set collFolders = GetFolders(folderPath, True, True, True)
+    Set collFolders = GetFolders(fixedPath, True, True, True)
     For i = collFolders.Count To 1 Step -1 'From bottom to top level
         If Not DeleteBottomMostFolder(collFolders.Item(i)) Then Exit Function
     Next i
     '
-    DeleteFolder = DeleteBottomMostFolder(folderPath)
+    DeleteFolder = DeleteBottomMostFolder(fixedPath)
 End Function
 
 '*******************************************************************************
@@ -1152,6 +1263,14 @@ Private Function DeleteBottomMostFolder(ByRef folderPath As String) As Boolean
     On Error Resume Next
     RmDir fixedPath
     DeleteBottomMostFolder = (Err.Number = 0)
+    #If Mac Then
+        If Not DeleteBottomMostFolder Then
+            SetAttr fixedPath, vbNormal
+            Err.Clear
+            RmDir fixedPath
+            DeleteBottomMostFolder = (Err.Number = 0)
+        End If
+    #End If
     On Error GoTo 0
     '
     #If Windows Then
@@ -1296,78 +1415,121 @@ End Function
 '*******************************************************************************
 Public Function FixPathSeparators(ByRef pathToFix As String) As String
     Const ps As String = PATH_SEPARATOR
+    If LenB(pathToFix) = 0 Then Exit Function
+    '
     Dim resultPath As String
     Dim isUNC As Boolean
     Dim minLen As Long
     Dim sepIndex As Long
     Dim i As Long
     Dim j As Long
+    Dim c1 As Integer: c1 = AscW(pathToFix)
     '
-    If LenB(pathToFix) = 0 Then Exit Function
     #If Mac Then
-        resultPath = Replace(pathToFix, "\", ps)
-        If LCase$(Left$(resultPath, 7)) = "file://" Then
-            resultPath = Mid$(resultPath, 8)
+        If InStr(1, pathToFix, "\") > 0 Then
+            resultPath = Replace(pathToFix, "\", ps)
+        Else
+            resultPath = pathToFix
         End If
-        minLen = 1
+        If c1 = 102 Or c1 = 70 Then 'f or F
+            If InStr(1, resultPath, "file://", vbTextCompare) = 1 Then
+                If InStr(8, resultPath, "localhost/", vbTextCompare) = 8 Then
+                    resultPath = Mid$(resultPath, 17)
+                Else
+                    resultPath = Mid$(resultPath, 8)
+                End If
+            End If
+        End If
     #Else
-        resultPath = Replace(pathToFix, "/", ps)
+        If InStr(1, pathToFix, "/") > 0 Then
+            resultPath = Replace(pathToFix, "/", ps)
+            c1 = AscW(resultPath)
+        Else
+            resultPath = pathToFix
+        End If
         '
         'Normalize file:// URIs before checking device prefixes or UNC
-        If LCase$(Left$(resultPath, 5)) = "file:" Then
-            resultPath = Mid$(resultPath, 6)
-            If Left$(resultPath, 3) = "\\\" And Mid$(resultPath, 4, 1) <> "\" Then
-                resultPath = Mid$(resultPath, 4) 'file:///C:/path -> C:\path
-            ElseIf Left$(resultPath, 2) = "\\" And Mid$(resultPath, 4, 1) = ":" Then
-                resultPath = Mid$(resultPath, 3) 'file://C:/path -> C:\path
-            ElseIf Left$(resultPath, 1) = "\" And Mid$(resultPath, 3, 1) = ":" Then
-                resultPath = Mid$(resultPath, 2) 'file:/C:/path -> C:\path
+        If c1 = 102 Or c1 = 70 Then 'f or F
+            If InStr(1, resultPath, "file:", vbTextCompare) = 1 Then
+                resultPath = Mid$(resultPath, 6)
+                If InStr(1, resultPath, "\\localhost\", vbTextCompare) = 1 _
+                And Mid$(resultPath, 14, 1) = ":" Then
+                    resultPath = Mid$(resultPath, 13)
+                ElseIf Left$(resultPath, 3) = "\\\" And Mid$(resultPath, 4, 1) <> "\" Then
+                    resultPath = Mid$(resultPath, 4) 'file:///C:/path -> C:\path
+                ElseIf Left$(resultPath, 2) = "\\" And Mid$(resultPath, 4, 1) = ":" Then
+                    resultPath = Mid$(resultPath, 3) 'file://C:/path -> C:\path
+                ElseIf Left$(resultPath, 1) = "\" And Mid$(resultPath, 3, 1) = ":" Then
+                    resultPath = Mid$(resultPath, 2) 'file:/C:/path -> C:\path
+                End If
+                If LenB(resultPath) > 0 Then c1 = AscW(resultPath) Else c1 = 0
             End If
         End If
         '
-        'Strip Win32 device namespace prefixes (\\?\ and \\.\)
-        If Left$(resultPath, 4) = "\\?\" Or Left$(resultPath, 4) = "\\.\" Then
-            If LCase$(Mid$(resultPath, 5, 4)) = "unc\" Then
-                Mid$(resultPath, 7, 1) = "\"
-                resultPath = Mid$(resultPath, 7)
-            Else
-                resultPath = Mid$(resultPath, 5)
+        'Strip Win32 device namespace prefixes (\\?\ and \\.\) and detect UNC
+        If c1 = 92 Then '\
+            If Left$(resultPath, 2) = "\\" Then
+                Dim pfx4 As String: pfx4 = Left$(resultPath, 4)
+                If pfx4 = "\\?\" Or pfx4 = "\\.\" Then
+                    If StrComp(Mid$(resultPath, 5, 4), "UNC\", vbTextCompare) = 0 Then
+                        Mid$(resultPath, 7, 1) = "\"
+                        resultPath = Mid$(resultPath, 7)
+                    Else
+                        resultPath = Mid$(resultPath, 5)
+                    End If
+                End If
+                isUNC = (Left$(resultPath, 2) = "\\")
             End If
         End If
-        '
-        isUNC = (Left$(resultPath, 2) = "\\")
     #End If
     '
     Const fCurrent As String = ps & "." & ps
     Const fParent As String = ps & ".." & ps
+    Dim hasDotSeg As Boolean: hasDotSeg = (InStr(1, resultPath, ps & ".") > 0)
     '
     'Remove any current folder references (\.\ or trailing \.)
-    i = 0
-    Do
-        i = InStr(i + 1, resultPath, fCurrent)
-        If i = 0 Then
-            j = Len(resultPath)
-            If j > 1 Then i = InStr(j - 1, resultPath, ps & ".")
-        End If
-        If i > 0 Then Mid$(resultPath, i + 1, 1) = ps
-    Loop Until i = 0
+    If hasDotSeg Then
+        i = 0
+        Do
+            i = InStr(i + 1, resultPath, fCurrent)
+            If i = 0 Then
+                j = Len(resultPath)
+                If j > 1 Then i = InStr(j - 1, resultPath, ps & ".")
+            End If
+            If i > 0 Then Mid$(resultPath, i + 1, 1) = ps
+        Loop Until i = 0
+    End If
     '
-    FixPathSeparators = RemoveDuplicatePS(resultPath, isUNC)
+    Dim dupStart As Long
+    If isUNC Then dupStart = 2 Else dupStart = 1
+    If InStr(dupStart, resultPath, ps & ps) > 0 Then
+        FixPathSeparators = RemoveDuplicatePS(resultPath, isUNC)
+    Else
+        FixPathSeparators = resultPath
+    End If
     '
-    'Calculate the root boundary that ".." cannot traverse past
-    #If Windows Then
+    If Not hasDotSeg Then Exit Function
+    If InStr(1, FixPathSeparators, ps & "..") = 0 Then Exit Function
+    '
+    'Calculate the root boundary that ".." cannot traverse past (0 = relative path)
+    #If Mac Then
+        If Left$(FixPathSeparators, 1) = ps Then minLen = 1
+    #Else
         If isUNC Then
             sepIndex = InStr(3, FixPathSeparators, ps)
             If sepIndex > 0 Then
                 minLen = InStr(sepIndex + 1, FixPathSeparators, ps)
             End If
             If minLen = 0 Then minLen = Len(FixPathSeparators) + 1
-        Else
+        ElseIf Mid$(FixPathSeparators, 2, 2) = ":\" Then
             minLen = 3
+        ElseIf Left$(FixPathSeparators, 1) = ps Then
+            minLen = 1
         End If
     #End If
     '
     'Remove any parent folder references (\..\ or trailing \..)
+    Dim prevSeg As String
     i = 1
     Do
         i = InStr(i, FixPathSeparators, fParent)
@@ -1380,13 +1542,31 @@ Public Function FixPathSeparators(ByRef pathToFix As String) As String
             Else
                 sepIndex = 0
             End If
-            If sepIndex < minLen Then
-                FixPathSeparators = Left$(FixPathSeparators, i) _
-                                  & Mid$(FixPathSeparators, i + 4)
+            If minLen > 0 Then
+                If sepIndex < minLen Then
+                    FixPathSeparators = Left$(FixPathSeparators, i) _
+                                      & Mid$(FixPathSeparators, i + 4)
+                Else
+                    FixPathSeparators = Left$(FixPathSeparators, sepIndex) _
+                                      & Mid$(FixPathSeparators, i + 4)
+                    i = sepIndex
+                End If
             Else
-                FixPathSeparators = Left$(FixPathSeparators, sepIndex) _
-                                  & Mid$(FixPathSeparators, i + 4)
-                i = sepIndex
+                prevSeg = Mid$(FixPathSeparators, sepIndex + 1, i - sepIndex - 1)
+                If prevSeg = ".." Then
+                    i = i + 3
+                ElseIf prevSeg = "." And sepIndex = 0 Then
+                    FixPathSeparators = Mid$(FixPathSeparators, i + 1)
+                    i = 1
+                ElseIf sepIndex > 0 Then
+                    FixPathSeparators = Left$(FixPathSeparators, sepIndex) _
+                                      & Mid$(FixPathSeparators, i + 4)
+                    i = sepIndex
+                Else
+                    FixPathSeparators = Mid$(FixPathSeparators, i + 4)
+                    If LenB(FixPathSeparators) = 0 Then FixPathSeparators = "."
+                    i = 1
+                End If
             End If
         End If
     Loop Until i = 0
@@ -1492,8 +1672,12 @@ Public Function GetFiles(ByRef folderPath As String _
                        , Optional ByVal includeHidden As Boolean = False _
                        , Optional ByVal includeSystem As Boolean = False) As Collection
     Dim collFiles As New Collection
-    Dim fAttribute As VbFileAttribute
+    If Not IsFolder(folderPath) Then
+        Set GetFiles = collFiles
+        Exit Function
+    End If
     '
+    Dim fAttribute As VbFileAttribute
     #If Mac Then
         fAttribute = vbNormal
         'Both vbReadOnly and vbSystem are raising errors when used in 'Dir'
@@ -1526,9 +1710,7 @@ Private Sub AddFilesTo(ByVal collTarget As Collection _
                      , ByVal fAttribute As VbFileAttribute)
     Const errBadFileNameOrNumber As Long = 52
     Dim fileName As String
-    Dim collTemp As New Collection
     Dim useFSO As Boolean
-    Dim v As Variant
     Dim fixedPath As String: fixedPath = BuildPath(folderPath, vbNullString)
     '
     #If Windows Then
@@ -1536,6 +1718,7 @@ Private Sub AddFilesTo(ByVal collTarget As Collection _
         If Not useFSO Then useFSO = (fixedPath Like NON_ASCII_PATTERN)
     #End If
     If Not useFSO Then
+        Dim startCount As Long: startCount = collTarget.Count
         On Error Resume Next
         fileName = Dir(fixedPath, fAttribute)
         useFSO = (Err.Number = errBadFileNameOrNumber) 'Unsupported Unicode
@@ -1543,16 +1726,15 @@ Private Sub AddFilesTo(ByVal collTarget As Collection _
         '
         Do While LenB(fileName) > 0
             If InStr(1, fileName, "?") > 0 Then 'Unsupported Unicode
-                Set collTemp = New Collection
+                Do While collTarget.Count > startCount
+                    collTarget.Remove collTarget.Count
+                Loop
                 useFSO = True
                 Exit Do
             End If
-            collTemp.Add fileName
+            collTarget.Add fixedPath & fileName
             fileName = Dir
         Loop
-        For Each v In collTemp
-            collTarget.Add fixedPath & v
-        Next v
     End If
     #If Windows Then
         If useFSO Then
@@ -1904,8 +2086,12 @@ Public Function GetFolders(ByRef folderPath As String _
                          , Optional ByVal includeHidden As Boolean = False _
                          , Optional ByVal includeSystem As Boolean = False) As Collection
     Dim collFolders As New Collection
-    Dim fAttribute As VbFileAttribute
+    If Not IsFolder(folderPath) Then
+        Set GetFolders = collFolders
+        Exit Function
+    End If
     '
+    Dim fAttribute As VbFileAttribute
     fAttribute = vbDirectory
     #If Mac Then
         'vbSystem is raising an error when used in 'Dir'
@@ -2011,13 +2197,18 @@ End Sub
 Public Function GetLocalPath(ByRef fullPath As String _
                            , Optional ByVal rebuildCache As Boolean = False _
                            , Optional ByVal returnInputOnFail As Boolean = False) As String
+    If LenB(fullPath) = 0 Then Exit Function
     #If Windows Then
         If InStr(1, fullPath, "https://", vbTextCompare) <> 1 Then
             Dim tempPath As String: tempPath = FixPathSeparators(fullPath)
-            With GetDriveInfo(tempPath)
+            With GetDriveInfo(tempPath, rebuildCache)
                 If LenB(.driveLetter) > 0 Then
-                    GetLocalPath = Replace(tempPath, .driveName _
-                                , .driveLetter & ":", 1, 1, vbTextCompare)
+                    If Left$(tempPath, 2) = .driveLetter & ":" Then
+                        GetLocalPath = tempPath
+                    Else
+                        GetLocalPath = Replace(tempPath, .driveName _
+                                    , .driveLetter & ":", 1, 1, vbTextCompare)
+                    End If
                     Exit Function
                 End If
             End With
@@ -2034,8 +2225,9 @@ End Function
 'Note that the input path does not need to be an existing file/folder
 '*******************************************************************************
 #If Windows Then
-Private Function GetUNCPath(ByRef fullPath As String) As String
-    With GetDriveInfo(fullPath)
+Private Function GetUNCPath(ByRef fullPath As String _
+                          , Optional ByVal rebuildCache As Boolean = False) As String
+    With GetDriveInfo(fullPath, rebuildCache)
         If LenB(.shareName) = 0 Then Exit Function  'Not UNC
         GetUNCPath = FixPathSeparators(Replace(fullPath, .driveName, .shareName _
                                              , 1, 1, vbTextCompare))
@@ -2135,9 +2327,10 @@ End Function
 Public Function GetRemotePath(ByRef fullPath As String _
                             , Optional ByVal rebuildCache As Boolean = False _
                             , Optional ByVal returnInputOnFail As Boolean = False) As String
+    If LenB(fullPath) = 0 Then Exit Function
     Dim tempPath As String: tempPath = FixPathSeparators(fullPath)
     #If Windows Then
-        GetRemotePath = GetUNCPath(tempPath)
+        GetRemotePath = GetUNCPath(tempPath, rebuildCache)
         If LenB(GetRemotePath) > 0 Then Exit Function
     #End If
     GetRemotePath = GetOneDriveWebPath(tempPath, rebuildCache)
@@ -2296,14 +2489,56 @@ End Function
 'Returns basic drive information about a full path
 '*******************************************************************************
 #If Windows Then
-Private Function GetDriveInfo(ByRef fullPath As String) As DRIVE_INFO
+Private Function GetDriveInfo(ByRef fullPath As String _
+                            , Optional ByVal rebuildCache As Boolean = False) As DRIVE_INFO
+    If LenB(fullPath) = 0 Then Exit Function
+    '
+    Const oneSecond As Date = 1 / 86400
+    Static cachedDrives(1 To 26) As DRIVE_INFO
+    Static cachedValid(1 To 26) As Boolean
+    Static cacheStamp(1 To 26) As Date
+    '
+    Dim drvIdx As Long
+    If Mid$(fullPath, 2, 1) = ":" Then
+        Dim ch As Integer: ch = AscW(fullPath)
+        If ch >= 97 And ch <= 122 Then
+            drvIdx = ch - 96
+        ElseIf ch >= 65 And ch <= 90 Then
+            drvIdx = ch - 64
+        End If
+        If drvIdx > 0 And Not rebuildCache And cacheStamp(drvIdx) > 0 Then
+            If cacheStamp(drvIdx) + oneSecond > Now() Then
+                If cachedValid(drvIdx) Then GetDriveInfo = cachedDrives(drvIdx)
+                Exit Function
+            End If
+        End If
+    End If
+    '
     Dim fso As Object: Set fso = GetFSO()
     If fso Is Nothing Then Exit Function
+    '
+    Dim fsDrive As Object
+    If drvIdx > 0 Then
+        Dim letterSpec As String: letterSpec = Left$(fullPath, 2)
+        On Error Resume Next
+        Set fsDrive = fso.GetDrive(letterSpec)
+        If Not fsDrive Is Nothing Then
+            cachedDrives(drvIdx).driveName = letterSpec
+            cachedDrives(drvIdx).driveLetter = fsDrive.driveLetter
+            cachedDrives(drvIdx).shareName = fsDrive.shareName
+            cachedValid(drvIdx) = (Err.Number = 0)
+        Else
+            cachedValid(drvIdx) = False
+        End If
+        On Error GoTo 0
+        cacheStamp(drvIdx) = Now()
+        If cachedValid(drvIdx) Then GetDriveInfo = cachedDrives(drvIdx)
+        Exit Function
+    End If
     '
     Dim driveName As String: driveName = fso.GetDriveName(fullPath)
     If LenB(driveName) = 0 Then Exit Function
     '
-    Dim fsDrive As Object
     On Error Resume Next
     Set fsDrive = fso.GetDrive(driveName)
     On Error GoTo 0
@@ -2496,8 +2731,12 @@ Public Function DecodeURL(ByRef odWebPath As String) As String
                 #Else
                     s = ConvertText(LeftB$(u8, u), codeUTF16LE, codeUTF8)
                 #End If
-                If LenB(s) > 0 Then MidB$(DecodeURL, i - u * 6 - diff) = s
-                diff = diff + u * 6 - LenB(s)
+                If LenB(s) > 0 Then
+                    MidB$(DecodeURL, i - u * 6 - diff) = s
+                    diff = diff + u * 6 - LenB(s)
+                ElseIf diff > 0 Then
+                    MidB$(DecodeURL, i - u * 6 - diff) = MidB$(odWebPath, i - u * 6, u * 6)
+                End If
                 i = i - 6
             End If
             i = i + 4
@@ -2636,11 +2875,13 @@ End Function
 '*******************************************************************************
 Private Function GetOneDriveWebPath(ByRef odLocalPath As String _
                                   , ByVal rebuildCache As Boolean) As String
+    If LenB(odLocalPath) = 0 Then Exit Function
     Dim localPath As String
     Dim rPart As String
     Dim bestMatch As Long
     Dim i As Long
     Dim fixedPath As String: fixedPath = FixPathSeparators(odLocalPath)
+    If LenB(fixedPath) = 0 Then Exit Function
     '
     ReadODProviders rebuildCache
     For i = 1 To m_providers.pCount
@@ -2676,10 +2917,12 @@ Private Sub ReadODProviders(ByVal rebuildCache As Boolean)
     If Not rebuildCache And m_providers.isSet Then
         If m_providers.lastCacheUpdate + oneSecond > Now() Then Exit Sub
         Dim v As Variant
+        Dim modDate As Date
         On Error Resume Next
         For Each v In collTrackedFiles
-            If FileDateTime(v) > m_providers.lastCacheUpdate _
-            Or Err.Number <> 0 Then
+            Err.Clear
+            modDate = GetFileModDate(CStr(v))
+            If Err.Number <> 0 Or modDate > m_providers.lastCacheUpdate Then
                 rebuildCache = True
                 Exit For
             End If
@@ -2745,13 +2988,19 @@ Private Sub ReadODProviders(ByVal rebuildCache As Boolean)
         For Each odCloudDir In collCloudDirs
             syncID = ReadSyncID(odCloudDir & "/" & syncIDFileName)
             If LenB(syncID) > 0 Then
+                On Error Resume Next
                 collSyncIDToDir.Add odCloudDir, syncID
+                On Error GoTo ErrorHandler
             Else
                 fileName = Dir(odCloudDir & "/", vbDirectory)
                 Do While LenB(fileName) > 0
-                    folderPath = odCloudDir & "/" & fileName
-                    collFiles.Add folderPath
-                    collFiles.Add folderPath & "/" & syncIDFileName
+                    If fileName <> "." And fileName <> ".." Then
+                        folderPath = odCloudDir & "/" & fileName
+                        If IsFolder(folderPath) Then
+                            collFiles.Add folderPath
+                            collFiles.Add folderPath & "/" & syncIDFileName
+                        End If
+                    End If
                     fileName = Dir
                 Loop
             End If
@@ -2762,7 +3011,11 @@ Private Sub ReadODProviders(ByVal rebuildCache As Boolean)
             '
             For i = LBound(arrPaths) To UBound(arrPaths) Step 2
                 syncID = ReadSyncID(arrPaths(i + 1))
-                If LenB(syncID) > 0 Then collSyncIDToDir.Add arrPaths(i), syncID
+                If LenB(syncID) > 0 Then
+                    On Error Resume Next
+                    collSyncIDToDir.Add arrPaths(i), syncID
+                    On Error GoTo ErrorHandler
+                End If
             Next i
         End If
     #End If
@@ -2803,10 +3056,13 @@ Private Sub ReadODProviders(ByVal rebuildCache As Boolean)
         If collSyncIDToDir.Count > 0 Then 'Replace sandbox paths
             For i = 1 To m_providers.pCount
                 With m_providers.arr(i)
+                    .syncDir = vbNullString
                     On Error Resume Next
                     .syncDir = collSyncIDToDir(.syncID)
-                    .mountPoint = Replace(.mountPoint, .baseMount, .syncDir)
                     On Error GoTo ErrorHandler
+                    If LenB(.syncDir) > 0 And LenB(.baseMount) > 0 Then
+                        .mountPoint = Replace(.mountPoint, .baseMount, .syncDir, 1, 1)
+                    End If
                 End With
             Next i
         End If
@@ -2906,12 +3162,23 @@ Private Sub ValidateAccounts(ByRef a1 As ONEDRIVE_ACCOUNT_INFO _
     If a1.accountName <> a2.accountName Then Exit Sub
     If Not (a1.isValid And a2.isValid) Then Exit Sub
     '
-    If a1.iniDateTime = 0 Then a1.iniDateTime = FileDateTime(a1.iniPath)
-    If a2.iniDateTime = 0 Then a2.iniDateTime = FileDateTime(a2.iniPath)
+    If a1.iniDateTime = 0 Then a1.iniDateTime = GetFileModDate(a1.iniPath)
+    If a2.iniDateTime = 0 Then a2.iniDateTime = GetFileModDate(a2.iniPath)
     '
     a1.isValid = (a1.iniDateTime > a2.iniDateTime)
     a2.isValid = Not a1.isValid
 End Sub
+
+Private Function GetFileModDate(ByRef filePath As String) As Date
+    #If Windows Then
+        If Left$(filePath, 4) = "\\?\" Or Len(filePath) > MAX_FILE_PATH_LEN _
+        Or (filePath Like NON_ASCII_PATTERN) Then
+            GetFileModDate = GetFSO().GetFile(ToExtendedWinPath(filePath)).DateLastModified
+            Exit Function
+        End If
+    #End If
+    GetFileModDate = FileDateTime(filePath)
+End Function
 
 '*******************************************************************************
 'Utility for reading folder information for all the OneDrive accounts
@@ -2935,29 +3202,36 @@ Private Sub ReadODAccountsInfo(ByRef accountsInfo As ONEDRIVE_ACCOUNTS_INFO)
             .folderPath = folderPath
             .accountName = Mid$(folderPath, InStrRev(folderPath, ps) + 1)
             .isPersonal = (.accountName = "Personal")
-            If Not .isPersonal Then
+            If .isPersonal Then
+                .accountIndex = 0
+            Else
                 .accountIndex = CLng(Mid$(.accountName, 9))
             End If
+            .isValid = False
+            .hasDatFile = False
+            .iniDateTime = 0
             .globalPath = .folderPath & ps & "global.ini"
             .cID = GetTagValue(GetIniText(.globalPath), "cid = ")
-            .iniPath = .folderPath & ps & .cID & ".ini"
-            #If Mac Then 'Avoid Mac File Access Request
-                hasIniFile = (Dir(.iniPath & "*") = .cID & ".ini")
-            #Else
-                hasIniFile = IsFile(.iniPath)
-            #End If
-            If hasIniFile Then
-                .datPath = .folderPath & ps & .cID & ".dat"
-                .dbPath = .folderPath & ps & "SyncEngineDatabase.db"
-                .walPath = .dbPath & "-wal"
-                .groupPath = .folderPath & ps & "GroupFolders.ini"
-                .clientPath = .folderPath & ps & "ClientPolicy.ini"
+            If LenB(.cID) > 0 Then
+                .iniPath = .folderPath & ps & .cID & ".ini"
                 #If Mac Then 'Avoid Mac File Access Request
-                    .hasDatFile = (Dir(.datPath & "*") = .cID & ".dat")
+                    hasIniFile = (Dir(.iniPath & "*") = .cID & ".ini")
                 #Else
-                    .hasDatFile = IsFile(.datPath)
+                    hasIniFile = IsFile(.iniPath)
                 #End If
-                .isValid = True
+                If hasIniFile Then
+                    .datPath = .folderPath & ps & .cID & ".dat"
+                    .dbPath = .folderPath & ps & "SyncEngineDatabase.db"
+                    .walPath = .dbPath & "-wal"
+                    .groupPath = .folderPath & ps & "GroupFolders.ini"
+                    .clientPath = .folderPath & ps & "ClientPolicy.ini"
+                    #If Mac Then 'Avoid Mac File Access Request
+                        .hasDatFile = (Dir(.datPath & "*") = .cID & ".dat")
+                    #Else
+                        .hasDatFile = IsFile(.datPath)
+                    #End If
+                    .isValid = True
+                End If
             End If
             If Not .isValid Then i = i - 1
         End With
@@ -2997,18 +3271,35 @@ Private Function GetODAccountDirs() As Collection
     Dim collFolders As New Collection
     '
     For Each settingsPath In collSettings
-        folderName = Dir(settingsPath, vbDirectory)
-        Do While LenB(folderName) > 0
-            If folderName = "Personal" _
-            Or (folderName Like "Business#*" And Len(folderName) <= 16 _
-                And Not Mid$(folderName, 9) Like "*[!0-9]*") Then
-                folderPath = settingsPath & folderName
-                If IsFolder(CStr(folderPath)) Then collFolders.Add folderPath
+        #If Windows Then
+            If CStr(settingsPath) Like NON_ASCII_PATTERN Then
+                For Each folderPath In GetFolders(CStr(settingsPath), False, True, True)
+                    folderName = Mid$(CStr(folderPath), InStrRev(CStr(folderPath), PATH_SEPARATOR) + 1)
+                    If IsODAccountDirName(folderName) Then collFolders.Add CStr(folderPath)
+                Next folderPath
+            Else
+        #End If
+                folderName = Dir(settingsPath, vbDirectory)
+                Do While LenB(folderName) > 0
+                    If IsODAccountDirName(folderName) Then
+                        folderPath = settingsPath & folderName
+                        If IsFolder(CStr(folderPath)) Then collFolders.Add folderPath
+                    End If
+                    folderName = Dir
+                Loop
+        #If Windows Then
             End If
-            folderName = Dir
-        Loop
+        #End If
     Next settingsPath
     Set GetODAccountDirs = collFolders
+End Function
+
+Private Function IsODAccountDirName(ByRef folderName As String) As Boolean
+    If folderName = "Personal" Then
+        IsODAccountDirName = True
+    ElseIf folderName Like "Business#*" And Len(folderName) <= 16 Then
+        IsODAccountDirName = Not (Mid$(folderName, 9) Like "*[!0-9]*")
+    End If
 End Function
 
 '*******************************************************************************
@@ -3023,7 +3314,14 @@ Private Function GetODSettingsDirs() As Collection
         .Add GetUserPath() & settingsPath
         .Add GetUserPath() & dataPath & settingsPath
     #Else
-        .Add BuildPath(Environ$("LOCALAPPDATA"), "Microsoft\OneDrive\settings\")
+        Dim localAppData As String
+        On Error Resume Next
+        localAppData = GetKnownFolderPath(kfID_LocalAppData)
+        On Error GoTo 0
+        If LenB(localAppData) = 0 Then localAppData = Environ$("LOCALAPPDATA")
+        If LenB(localAppData) > 0 Then
+            .Add BuildPath(localAppData, "Microsoft\OneDrive\settings\")
+        End If
     #End If
     End With
 End Function
@@ -3055,113 +3353,135 @@ Private Sub AddBusinessProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
     Dim dirsRead As Boolean
     Dim cPending As New Collection
     Dim canAdd As Boolean
-    Dim collTags As New Collection
-    Dim arrTags() As Variant
-    Dim vTag As Variant
-    Dim tempColl As Collection
-    Dim collSortedLines As New Collection
+    Dim lines() As INI_SCOPE_LINE
+    Dim lineCount As Long
+    Dim lineCap As Long
+    Dim tagName As String
+    Dim grp As Long
+    Dim insPos As Long
+    Dim isDup As Boolean
+    Dim p As Long
     Dim i As Long, j As Long
     Dim sKey As String
     Dim valKey As Long
-    Dim maxKey As Long
-    Dim targetCount As Long
+    Dim tempID As String
+    Dim tempFolder As String
     Dim tempNamespace As String
     Dim collUrlNamespace As Collection
     '
     iniText = GetIniText(aInfo.iniPath)
-    arrTags = Array("libraryScope", "libraryFolder", "AddedScope")
-    For Each vTag In arrTags
-        collTags.Add New Collection, vTag
-    Next vTag
     For Each lineText In Split(iniText, vbNewLine)
         i = InStr(1, lineText, " = ", vbBinaryCompare)
         If i > 0 Then
-            vTag = Left$(lineText, i - 1)
-            Select Case vTag
-            Case arrTags(0), arrTags(1), arrTags(2)
+            tagName = Left$(lineText, i - 1)
+            grp = -1
+            Select Case tagName
+            Case "libraryScope":  grp = 0
+            Case "libraryFolder": grp = 1
+            Case "AddedScope":    grp = 2
+            End Select
+            If grp >= 0 Then
                 i = i + 3
                 j = InStr(i, lineText, " ", vbBinaryCompare)
                 If j > i Then
                     sKey = Mid$(lineText, i, j - i)
                     If Not sKey Like "*[!0-9]*" And Len(sKey) <= 9 Then
                         valKey = CLng(sKey)
-                        If valKey > maxKey Then maxKey = valKey
-                        On Error Resume Next
-                        collTags(vTag).Add lineText, CStr(valKey)
-                        On Error GoTo 0
+                        insPos = lineCount + 1
+                        isDup = False
+                        For p = lineCount To 1 Step -1
+                            If lines(p).tagGroup < grp _
+                            Or (lines(p).tagGroup = grp And lines(p).scopeKey < valKey) Then
+                                Exit For
+                            ElseIf lines(p).tagGroup = grp And lines(p).scopeKey = valKey Then
+                                isDup = True
+                                Exit For
+                            End If
+                            insPos = p
+                        Next p
+                        If Not isDup Then
+                            lineCount = lineCount + 1
+                            If lineCount > lineCap Then
+                                If lineCap = 0 Then lineCap = 16 Else lineCap = lineCap * 2
+                                ReDim Preserve lines(1 To lineCap)
+                            End If
+                            For p = lineCount To insPos + 1 Step -1
+                                lines(p) = lines(p - 1)
+                            Next p
+                            lines(insPos).tagGroup = grp
+                            lines(insPos).scopeKey = valKey
+                            lines(insPos).lineText = CStr(lineText)
+                        End If
                     End If
                 End If
-            End Select
+            End If
         End If
     Next lineText
-    On Error Resume Next
-    For Each tempColl In collTags
-        If tempColl.Count > 0 Then
-            i = 0
-            targetCount = collSortedLines.Count + tempColl.Count
-            Do While collSortedLines.Count < targetCount And i <= maxKey
-                collSortedLines.Add tempColl(CStr(i))
-                i = i + 1
-            Loop
-        End If
-    Next tempColl
-    On Error GoTo 0
-    For Each lineText In collSortedLines
-        Dim parts() As String: parts = SplitIniLine(lineText)
+    '
+    Dim idx As Long
+    Dim parts() As String
+    For idx = 1 To lineCount
+        parts = SplitIniLine(lines(idx).lineText)
+        canAdd = False
         Select Case parts(0)
         Case "libraryScope"
-            tempMount = parts(14)
-            syncID = parts(16)
-            If parts(2) = "0" Then
-                mainMount = tempMount
-                mainSyncID = syncID
-                tempURL = GetUrlNamespace(aInfo.clientPath)
-            Else
-                tempURL = ResolveBusinessNamespace(aInfo, collUrlNamespace _
-                                                 , parts(10), parts(11), parts(12))
+            If UBound(parts) >= 16 Then
+                tempMount = parts(14)
+                syncID = parts(16)
+                If parts(2) = "0" Then
+                    mainMount = tempMount
+                    mainSyncID = syncID
+                    tempURL = GetUrlNamespace(aInfo.clientPath)
+                Else
+                    tempURL = ResolveBusinessNamespace(aInfo, collUrlNamespace _
+                                                     , parts(10), parts(11), parts(12))
+                End If
+                canAdd = (LenB(tempMount) > 0 And LenB(tempURL) > 0)
+                On Error Resume Next
+                cPending.Add tempURL, parts(2)
+                On Error GoTo 0
             End If
-            canAdd = (LenB(tempMount) > 0 And LenB(tempURL) > 0)
-            On Error Resume Next
-            cPending.Add tempURL, parts(2)
-            On Error GoTo 0
         Case "libraryFolder"
-            If Not dirsRead Then
-                ReadODDirs aInfo, oDirs
-                dirsRead = True
-            End If
-            tempMount = parts(6)
-            tempURL = vbNullString
-            On Error Resume Next
-            tempURL = cPending(parts(3))
-            On Error GoTo 0
-            syncID = parts(9)
-            Dim tempID As String:     tempID = parts(4)
-            Dim tempFolder As String
-            If aInfo.hasDatFile Then tempID = Split(tempID, "+")(0)
-            tempFolder = Replace(GetODDirPath(oDirs, tempID), PATH_SEPARATOR, "/")
-            canAdd = (LenB(tempMount) > 0 And LenB(tempURL) > 0 And LenB(tempFolder) > 0)
-            tempURL = tempURL & tempFolder
-        Case "AddedScope"
-            If LenB(mainMount) = 0 Then Err.Raise vbErrInvalidFormatInResourceFile
-            If Not dirsRead Then
-                ReadODDirs aInfo, oDirs
-                dirsRead = True
-            End If
-            tempID = parts(3)
-            If aInfo.hasDatFile Then tempID = Split(tempID, "+")(0)
-            tempFolder = GetODDirPath(oDirs, tempID)
-            tempMount = mainMount & PATH_SEPARATOR & tempFolder
-            syncID = mainSyncID
-            tempURL = parts(11)
-            If tempURL = " " Or LenB(tempURL) = 0 Then
+            If UBound(parts) >= 9 Then
+                If Not dirsRead Then
+                    ReadODDirs aInfo, oDirs
+                    dirsRead = True
+                End If
+                tempMount = parts(6)
                 tempURL = vbNullString
-            Else
-                tempURL = tempURL & "/"
+                On Error Resume Next
+                tempURL = cPending(parts(3))
+                On Error GoTo 0
+                syncID = parts(9)
+                tempID = parts(4)
+                If aInfo.hasDatFile Then tempID = Split(tempID, "+")(0)
+                tempFolder = Replace(GetODDirPath(oDirs, tempID), PATH_SEPARATOR, "/")
+                canAdd = (LenB(tempMount) > 0 And LenB(tempURL) > 0 And LenB(tempFolder) > 0)
+                tempURL = tempURL & tempFolder
             End If
-            tempNamespace = ResolveBusinessNamespace(aInfo, collUrlNamespace _
-                                                   , parts(7), parts(8), parts(9), parts(10))
-            tempURL = tempNamespace & tempURL
-            canAdd = (LenB(tempFolder) > 0 And LenB(tempNamespace) > 0)
+        Case "AddedScope"
+            If UBound(parts) >= 11 Then
+                If LenB(mainMount) = 0 Then Err.Raise vbErrInvalidFormatInResourceFile
+                If Not dirsRead Then
+                    ReadODDirs aInfo, oDirs
+                    dirsRead = True
+                End If
+                tempID = parts(3)
+                If aInfo.hasDatFile Then tempID = Split(tempID, "+")(0)
+                tempFolder = GetODDirPath(oDirs, tempID)
+                tempMount = mainMount & PATH_SEPARATOR & tempFolder
+                syncID = mainSyncID
+                tempURL = parts(11)
+                If tempURL = " " Or LenB(tempURL) = 0 Then
+                    tempURL = vbNullString
+                Else
+                    tempURL = tempURL & "/"
+                End If
+                tempNamespace = ResolveBusinessNamespace(aInfo, collUrlNamespace _
+                                                       , parts(7), parts(8), parts(9), parts(10))
+                tempURL = tempNamespace & tempURL
+                canAdd = (LenB(tempFolder) > 0 And LenB(tempNamespace) > 0)
+            End If
         Case Else
             Exit For
         End Select
@@ -3180,7 +3500,7 @@ Private Sub AddBusinessProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
                 .syncID = syncID
             End With
         End If
-    Next lineText
+    Next idx
 End Sub
 
 '*******************************************************************************
@@ -3190,11 +3510,23 @@ Private Function SplitIniLine(ByVal lineText As String) As String()
     Dim i As Long
     Dim j As Long
     Dim k As Long
-    Dim res() As String: ReDim res(0 To 20)
+    Dim res() As String
     Dim s As String
     Dim c As Long: c = Len(lineText)
     '
+    If c = 0 Then
+        ReDim res(0 To 0)
+        SplitIniLine = res
+        Exit Function
+    End If
     i = InStr(1, lineText, " ")
+    If i = 0 Then
+        ReDim res(0 To 0)
+        res(0) = lineText
+        SplitIniLine = res
+        Exit Function
+    End If
+    ReDim res(0 To 20)
     res(0) = Left$(lineText, i - 1)
     Do
         Do
@@ -3300,6 +3632,18 @@ End Function
 Private Sub AddClientPolicyFiles(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO _
                                , ByVal collTarget As Collection)
     Dim fileName As String
+    #If Windows Then
+        If aInfo.folderPath Like NON_ASCII_PATTERN Then
+            Dim vFile As Variant
+            For Each vFile In GetFiles(aInfo.folderPath, False, True, True)
+                fileName = Mid$(CStr(vFile), InStrRev(CStr(vFile), PATH_SEPARATOR) + 1)
+                If LCase$(fileName) Like "clientpolicy_*.ini" Then
+                    collTarget.Add CStr(vFile)
+                End If
+            Next vFile
+            Exit Sub
+        End If
+    #End If
     fileName = Dir(Replace(aInfo.clientPath, ".ini", "_*.ini"))
     Do While LenB(fileName) > 0
         collTarget.Add aInfo.folderPath & PATH_SEPARATOR & fileName
@@ -3363,12 +3707,14 @@ Private Sub AddPersonalProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
     libText = GetTagValue(iniText, "library = ")
     If LenB(libText) > 0 Then
         libParts = SplitIniLine(libText)
+        If UBound(libParts) < 9 Then Exit Sub
         mainMount = libParts(7)
         syncID = libParts(9)
     Else
         libText = GetTagValue(iniText, "libraryScope = ")
         If LenB(libText) = 0 Then Exit Sub
         libParts = SplitIniLine(libText)
+        If UBound(libParts) < 12 Then Exit Sub
         mainMount = libParts(12)
         syncID = libParts(7)
     End If
@@ -3376,7 +3722,7 @@ Private Sub AddPersonalProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
     '
     With m_providers.arr(AddProvider())
         .webPath = mainURL & aInfo.cID & "/"
-        .mountPoint = mainMount & PATH_SEPARATOR
+        .mountPoint = BuildPath(mainMount, vbNullString)
         .baseMount = mainMount
         .syncID = syncID
     End With
@@ -3399,7 +3745,11 @@ Private Sub AddPersonalProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
                 dirPath = GetODDirPath(oDirs, folderID)
                 If LenB(dirPath) > 0 Then 'Else folder is no longer synced
                     With m_providers.arr(AddProvider())
-                        .webPath = mainURL & cID & "/" & relPath & "/"
+                        If LenB(relPath) > 0 Then
+                            .webPath = mainURL & cID & "/" & relPath & "/"
+                        Else
+                            .webPath = mainURL & cID & "/"
+                        End If
                         .mountPoint = BuildPath(mainMount, dirPath)
                         .baseMount = mainMount
                         .syncID = syncID
@@ -3505,10 +3855,11 @@ End Sub
 'Utility - Retrieves all folders from an OneDrive user dat file
 '*******************************************************************************
 Private Sub ReadDirsFromDat(ByRef filePath As String, ByRef outdirs As DirsInfo)
-    Dim fileNumber As Long: fileNumber = FreeFile()
+    Dim fileNumber As Long
+    Dim tempCopyPath As String
     '
     On Error GoTo CleanUp
-    Open filePath For Binary Access Read As #fileNumber
+    fileNumber = OpenBinaryReadFile(filePath, tempCopyPath)
     Dim size As Long: size = LOF(fileNumber)
     If size = 0 Then GoTo CloseFile
     '
@@ -3546,7 +3897,7 @@ Private Sub ReadDirsFromDat(ByRef filePath As String, ByRef outdirs As DirsInfo)
         lastFileChange = 0
         Do
             i = 0
-            currFileChange = FileDateTime(filePath)
+            currFileChange = GetFileModDate(filePath)
             If currFileChange > lastFileChange Then
                 ResetDirsInfo outdirs
                 lastFileChange = currFileChange
@@ -3611,16 +3962,65 @@ Private Sub ReadDirsFromDat(ByRef filePath As String, ByRef outdirs As DirsInfo)
     End If
 CloseFile:
     Close #fileNumber
+    #If Windows Then
+        If LenB(tempCopyPath) > 0 Then Call DeleteFileW(StrPtr(tempCopyPath))
+    #End If
 Exit Sub
 CleanUp:
     Dim errNum As Long:    errNum = Err.Number
     Dim errSrc As String:  errSrc = Err.Source
     Dim errDesc As String: errDesc = Err.Description
     On Error Resume Next
-    Close #fileNumber
+    If fileNumber > 0 Then Close #fileNumber
+    #If Windows Then
+        If LenB(tempCopyPath) > 0 Then Call DeleteFileW(StrPtr(tempCopyPath))
+    #End If
     On Error GoTo 0
     Err.Raise errNum, errSrc, errDesc
 End Sub
+
+Private Function OpenBinaryReadFile(ByRef filePath As String _
+                                  , ByRef outTempCopy As String) As Long
+    Dim openPath As String: openPath = filePath
+    outTempCopy = vbNullString
+    #If Windows Then
+        If Left$(openPath, 4) = "\\?\" Or Len(openPath) > MAX_FILE_PATH_LEN _
+        Or (openPath Like NON_ASCII_PATTERN) Then
+            Dim extPath As String: extPath = ToExtendedWinPath(openPath)
+            openPath = vbNullString
+            On Error Resume Next
+            openPath = FixPathSeparators(GetFSO().GetFile(extPath).ShortPath)
+            On Error GoTo 0
+            If LenB(openPath) = 0 Or Len(openPath) > MAX_FILE_PATH_LEN _
+            Or (openPath Like NON_ASCII_PATTERN) Then
+                Dim tempBase As String: tempBase = GetAsciiTempDir()
+                Do
+                    outTempCopy = BuildPath(tempBase _
+                                , "ft_" & CLng(Rnd() * 899999 + 100000) & ".tmp")
+                Loop Until Not IsFile(outTempCopy)
+                If CopyFileW(StrPtr(extPath), StrPtr(outTempCopy), 1) = 0 Then
+                    outTempCopy = vbNullString
+                    Err.Raise vbErrPathFileAccessError, "OpenBinaryReadFile" _
+                            , "Cannot access file"
+                End If
+                openPath = outTempCopy
+            End If
+        End If
+    #End If
+    Dim fn As Long: fn = FreeFile()
+    Open openPath For Binary Access Read As #fn
+    OpenBinaryReadFile = fn
+End Function
+
+#If Windows Then
+Private Function GetAsciiTempDir() As String
+    Const temporaryFolder As Long = 2
+    On Error Resume Next
+    GetAsciiTempDir = GetFSO().GetSpecialFolder(temporaryFolder).ShortPath
+    On Error GoTo 0
+    If LenB(GetAsciiTempDir) = 0 Then GetAsciiTempDir = Environ$("TEMP")
+End Function
+#End If
 Private Function Clamp(ByVal v As Long, ByVal lowB As Long, uppB As Long) As Long
     If v < lowB Then
         Clamp = lowB
@@ -3685,24 +4085,29 @@ Private Sub ReadDirsFromDB(ByRef filePath As String, ByRef outdirs As DirsInfo)
     Dim idxParID As Long
     Dim idxName As Long
     Dim maxCol As Long
+    Dim lastErrNum As Long
+    Dim lastErrSrc As String
+    Dim lastErrDesc As String
     '
-    On Error GoTo CleanUp
     For retry = 1 To 3
+        On Error GoTo RetryAttempt
+        lastErrNum = 0
         ResetDirsInfo outdirs
         folderRoot = 0
         folderSql = vbNullString
-        dbModBefore = FileDateTime(filePath)
+        dbModBefore = GetFileModDate(filePath)
         hasWal = IsFile(walPath)
         If hasWal Then
             On Error Resume Next
             walModBefore = 0
-            walModBefore = FileDateTime(walPath)
+            walModBefore = GetFileModDate(walPath)
             If Err.Number <> 0 Then hasWal = False
-            On Error GoTo CleanUp
+            On Error GoTo RetryAttempt
         End If
         '
         If Not OpenSQLiteReader(filePath, walPath, hasWal, rdr) Then
             CloseSQLiteReader rdr
+            On Error GoTo 0
             Exit Sub
         End If
         '
@@ -3723,31 +4128,37 @@ Private Sub ReadDirsFromDB(ByRef filePath As String, ByRef outdirs As DirsInfo)
                       , idxName, folderRoot, folderSql, outdirs
         CloseSQLiteReader rdr
         '
-        If FileDateTime(filePath) = dbModBefore Then
+        If GetFileModDate(filePath) = dbModBefore Then
             If hasWal Then
                 On Error Resume Next
                 walModAfter = 0
-                walModAfter = FileDateTime(walPath)
+                walModAfter = GetFileModDate(walPath)
                 If Err.Number = 0 And walModAfter = walModBefore Then
-                    On Error GoTo CleanUp
+                    On Error GoTo 0
                     Exit For
                 End If
-                On Error GoTo CleanUp
+                On Error GoTo RetryAttempt
             ElseIf Not IsFile(walPath) Then
+                On Error GoTo 0
                 Exit For
             End If
         End If
+        GoTo NextRetry
+RetryAttempt:
+        lastErrNum = Err.Number
+        lastErrSrc = Err.Source
+        lastErrDesc = Err.Description
+        CloseSQLiteReader rdr
+        Resume NextRetry
+NextRetry:
     Next retry
+    On Error GoTo 0
+    If lastErrNum <> 0 Then
+        Err.Raise lastErrNum, lastErrSrc, lastErrDesc
+    End If
     If outdirs.dirCount > 0 Then
         ReDim Preserve outdirs.arrDirs(1 To outdirs.dirCount)
     End If
-    Exit Sub
-CleanUp:
-    Dim errNum As Long:    errNum = Err.Number
-    Dim errSrc As String:  errSrc = Err.Source
-    Dim errDesc As String: errDesc = Err.Description
-    CloseSQLiteReader rdr
-    Err.Raise errNum, errSrc, errDesc
 End Sub
 
 '*******************************************************************************
@@ -3786,8 +4197,8 @@ Private Function OpenSQLiteReader(ByRef dbPath As String _
     Erase rdr.walOffsets
     rdr.walMaxPage = 0
     rdr.walCount = 0
-    rdr.dbFileNum = FreeFile()
-    Open dbPath For Binary Access Read As #rdr.dbFileNum
+    rdr.dbMaxPage = 0
+    rdr.dbFileNum = OpenBinaryReadFile(dbPath, rdr.dbTempPath)
     dbSize = LOF(rdr.dbFileNum)
     If dbSize = 0 Then Exit Function
     If dbSize < 100 Then Err.Raise vbErrInvalidFormatInResourceFile, "OpenSQLiteReader"
@@ -3806,11 +4217,12 @@ Private Function OpenSQLiteReader(ByRef dbPath As String _
     If rdr.usableSize < 480 Then
         Err.Raise vbErrInvalidFormatInResourceFile, "OpenSQLiteReader"
     End If
+    rdr.dbMaxPage = ((dbSize - 1) \ rdr.pageSize) + 1
     ReDim rdr.bPage(0 To rdr.pageSize - 1)
     ReDim rdr.bOvf(0 To rdr.pageSize - 1)
     '
     If hasWal Then ReadSQLiteWalOffsets rdr, walPath
-    rdr.maxVisitPages = (dbSize \ rdr.pageSize) + rdr.walCount + 16
+    rdr.maxVisitPages = rdr.dbMaxPage + rdr.walCount + 16
     OpenSQLiteReader = True
 End Function
 Private Sub CloseSQLiteReader(ByRef rdr As SQLITE_DB_READER)
@@ -3823,6 +4235,16 @@ Private Sub CloseSQLiteReader(ByRef rdr As SQLITE_DB_READER)
         Close #rdr.walFileNum
         rdr.walFileNum = 0
     End If
+    #If Windows Then
+        If LenB(rdr.dbTempPath) > 0 Then
+            Call DeleteFileW(StrPtr(rdr.dbTempPath))
+            rdr.dbTempPath = vbNullString
+        End If
+        If LenB(rdr.walTempPath) > 0 Then
+            Call DeleteFileW(StrPtr(rdr.walTempPath))
+            rdr.walTempPath = vbNullString
+        End If
+    #End If
     On Error GoTo 0
 End Sub
 
@@ -3831,13 +4253,20 @@ End Sub
 '*******************************************************************************
 Private Sub ReadSQLiteWalOffsets(ByRef rdr As SQLITE_DB_READER _
                                , ByRef walPath As String)
+    Const batchFrames As Long = 64
     Dim bWalHdr(0 To 31) As Byte
-    Dim bFrmHdr(0 To 23) As Byte
+    Dim bChunk() As Byte
     Dim walSize As Long
     Dim walMagic As Long
     Dim walBigEnd As Boolean
     Dim ckS0 As Double
     Dim ckS1 As Double
+    Dim frameSize As Long
+    Dim totalFrames As Long
+    Dim fIdx As Long
+    Dim batchCount As Long
+    Dim bIdx As Long
+    Dim bufOff As Long
     Dim walPos As Long
     Dim frmPno As Long
     Dim frmDbSz As Double
@@ -3849,8 +4278,7 @@ Private Sub ReadSQLiteWalOffsets(ByRef rdr As SQLITE_DB_READER _
     Dim pno As Long
     Dim i As Long
     '
-    rdr.walFileNum = FreeFile()
-    Open walPath For Binary Access Read As #rdr.walFileNum
+    rdr.walFileNum = OpenBinaryReadFile(walPath, rdr.walTempPath)
     walSize = LOF(rdr.walFileNum)
     If walSize < 32 Then Exit Sub
     '
@@ -3860,85 +4288,117 @@ Private Sub ReadSQLiteWalOffsets(ByRef rdr As SQLITE_DB_READER _
     If ReadUInt32BE(bWalHdr, 8) <> rdr.pageSize Then Exit Sub
     '
     walBigEnd = (walMagic = &H377F0683)
-    UpdateSQLiteWalChecksum bWalHdr, 24, walBigEnd, ckS0, ckS1
+    UpdateSQLiteWalChecksum bWalHdr, 0, 24, walBigEnd, ckS0, ckS1
     If ckS0 <> ReadUInt32BEDbl(bWalHdr, 24) _
     Or ckS1 <> ReadUInt32BEDbl(bWalHdr, 28) Then Exit Sub
     '
+    frameSize = 24 + rdr.pageSize
+    totalFrames = (walSize - 32) \ frameSize
+    If totalFrames <= 0 Then Exit Sub
+    '
     walPos = 33
-    Do While walSize - walPos >= 23 + rdr.pageSize
-        Get #rdr.walFileNum, walPos, bFrmHdr
-        For i = 0 To 7
-            If bFrmHdr(8 + i) <> bWalHdr(16 + i) Then Exit Sub
-        Next i
-        Get #rdr.walFileNum, walPos + 24, rdr.bPage
-        UpdateSQLiteWalChecksum bFrmHdr, 8, walBigEnd, ckS0, ckS1
-        UpdateSQLiteWalChecksum rdr.bPage, rdr.pageSize, walBigEnd, ckS0, ckS1
-        If ckS0 <> ReadUInt32BEDbl(bFrmHdr, 16) _
-        Or ckS1 <> ReadUInt32BEDbl(bFrmHdr, 20) Then Exit Sub
-        '
-        frmPno = ReadUInt32BE(bFrmHdr, 0)
-        If frmPno <= 0 Or frmPno > &H1000000 Then Exit Sub
-        frmDbSz = ReadUInt32BEDbl(bFrmHdr, 4)
-        pendCnt = pendCnt + 1
-        If pendCnt > pendCap Then
-            pendCap = pendCap * 2
-            ReDim Preserve pendPnos(1 To pendCap)
-            ReDim Preserve pendOffs(1 To pendCap)
+    Do While fIdx < totalFrames
+        batchCount = totalFrames - fIdx
+        If batchCount > batchFrames Then batchCount = batchFrames
+        If fIdx = 0 Or batchCount < batchFrames Then
+            ReDim bChunk(0 To batchCount * frameSize - 1)
         End If
-        pendPnos(pendCnt) = frmPno
-        pendOffs(pendCnt) = walPos + 24
-        If frmDbSz > 0# Then 'Commit frame
-            For i = 1 To pendCnt
-                pno = pendPnos(i)
-                If pno > walCap Then
-                    walCap = walCap * 2
-                    If walCap < 256 Then walCap = 256
-                    If walCap < pno Then walCap = pno * 2
-                    ReDim Preserve rdr.walOffsets(1 To walCap)
-                End If
-                If pno > rdr.walMaxPage Then rdr.walMaxPage = pno
-                If rdr.walOffsets(pno) = 0 Then rdr.walCount = rdr.walCount + 1
-                rdr.walOffsets(pno) = pendOffs(i)
+        Get #rdr.walFileNum, walPos, bChunk
+        For bIdx = 0 To batchCount - 1
+            bufOff = bIdx * frameSize
+            For i = 0 To 7
+                If bChunk(bufOff + 8 + i) <> bWalHdr(16 + i) Then Exit Sub
             Next i
-            If frmDbSz < CDbl(rdr.walMaxPage) Then
-                For i = CLng(frmDbSz) + 1 To rdr.walMaxPage
-                    If rdr.walOffsets(i) <> 0 Then
-                        rdr.walOffsets(i) = 0
-                        rdr.walCount = rdr.walCount - 1
-                    End If
-                Next i
-                rdr.walMaxPage = CLng(frmDbSz)
+            UpdateSQLiteWalChecksum bChunk, bufOff, 8, walBigEnd, ckS0, ckS1
+            UpdateSQLiteWalChecksum bChunk, bufOff + 24, rdr.pageSize, walBigEnd, ckS0, ckS1
+            If ckS0 <> ReadUInt32BEDbl(bChunk, bufOff + 16) _
+            Or ckS1 <> ReadUInt32BEDbl(bChunk, bufOff + 20) Then Exit Sub
+            '
+            frmPno = ReadUInt32BE(bChunk, bufOff)
+            If frmPno <= 0 Or frmPno > &H1000000 Then Exit Sub
+            frmDbSz = ReadUInt32BEDbl(bChunk, bufOff + 4)
+            pendCnt = pendCnt + 1
+            If pendCnt > pendCap Then
+                pendCap = pendCap * 2
+                ReDim Preserve pendPnos(1 To pendCap)
+                ReDim Preserve pendOffs(1 To pendCap)
             End If
-            pendCnt = 0
-        End If
-        walPos = walPos + 24 + rdr.pageSize
+            pendPnos(pendCnt) = frmPno
+            pendOffs(pendCnt) = walPos + bufOff + 24
+            If frmDbSz > 0# Then 'Commit frame
+                For i = 1 To pendCnt
+                    pno = pendPnos(i)
+                    If pno > walCap Then
+                        walCap = walCap * 2
+                        If walCap < 256 Then walCap = 256
+                        If walCap < pno Then walCap = pno * 2
+                        ReDim Preserve rdr.walOffsets(1 To walCap)
+                    End If
+                    If pno > rdr.walMaxPage Then rdr.walMaxPage = pno
+                    If rdr.walOffsets(pno) = 0 Then rdr.walCount = rdr.walCount + 1
+                    rdr.walOffsets(pno) = pendOffs(i)
+                Next i
+                If frmDbSz < CDbl(rdr.walMaxPage) Then
+                    For i = CLng(frmDbSz) + 1 To rdr.walMaxPage
+                        If rdr.walOffsets(i) <> 0 Then
+                            rdr.walOffsets(i) = 0
+                            rdr.walCount = rdr.walCount - 1
+                        End If
+                    Next i
+                    rdr.walMaxPage = CLng(frmDbSz)
+                End If
+                pendCnt = 0
+            End If
+        Next bIdx
+        walPos = walPos + batchCount * frameSize
+        fIdx = fIdx + batchCount
     Loop
 End Sub
 Private Sub UpdateSQLiteWalChecksum(ByRef buf() As Byte _
+                                  , ByVal startOff As Long _
                                   , ByVal byteLen As Long _
                                   , ByVal bigEndian As Boolean _
                                   , ByRef s0 As Double _
                                   , ByRef s1 As Double)
     Const two32 As Double = 4294967296#
     Dim off As Long
+    Dim endOff As Long: endOff = startOff + byteLen - 8
     Dim x0 As Double
     Dim x1 As Double
     '
-    For off = 0 To byteLen - 8 Step 8
-        If bigEndian Then
+    If bigEndian Then
+        For off = startOff To endOff Step 8
             x0 = ReadUInt32BEDbl(buf, off)
             x1 = ReadUInt32BEDbl(buf, off + 4)
-        Else
+            s0 = s0 + x0 + s1
+            If s0 >= two32 Then
+                s0 = s0 - two32
+                If s0 >= two32 Then s0 = s0 - two32
+            End If
+            s1 = s1 + x1 + s0
+            If s1 >= two32 Then
+                s1 = s1 - two32
+                If s1 >= two32 Then s1 = s1 - two32
+            End If
+        Next off
+    Else
+        For off = startOff To endOff Step 8
             x0 = buf(off + 3) * 16777216# + buf(off + 2) * 65536# _
                + buf(off + 1) * 256# + buf(off)
             x1 = buf(off + 7) * 16777216# + buf(off + 6) * 65536# _
                + buf(off + 5) * 256# + buf(off + 4)
-        End If
-        s0 = s0 + x0 + s1
-        If s0 >= two32 Then s0 = s0 - Int(s0 / two32) * two32
-        s1 = s1 + x1 + s0
-        If s1 >= two32 Then s1 = s1 - Int(s1 / two32) * two32
-    Next off
+            s0 = s0 + x0 + s1
+            If s0 >= two32 Then
+                s0 = s0 - two32
+                If s0 >= two32 Then s0 = s0 - two32
+            End If
+            s1 = s1 + x1 + s0
+            If s1 >= two32 Then
+                s1 = s1 - two32
+                If s1 >= two32 Then s1 = s1 - two32
+            End If
+        Next off
+    End If
 End Sub
 
 '*******************************************************************************
@@ -3987,7 +4447,7 @@ Private Sub WalkSQLiteBTree(ByRef rdr As SQLITE_DB_READER _
         End If
         '
         ReadSQLitePage rdr, pno, rdr.bPage
-        hdrBase = IIf(pno = 1, 100, 0)
+        If pno = 1 Then hdrBase = 100 Else hdrBase = 0
         pageType = rdr.bPage(hdrBase)
         numCells = rdr.bPage(hdrBase + 3) * 256& + rdr.bPage(hdrBase + 4)
         '
@@ -4025,7 +4485,7 @@ Private Sub WalkSQLiteBTree(ByRef rdr As SQLITE_DB_READER _
             If ptrOff + 2 * numCells > rdr.usableSize Then
                 Err.Raise vbErrInvalidFormatInResourceFile, "WalkSQLiteBTree"
             End If
-            maxLocal = IIf(pageType = &HD, maxLocalLeaf, maxLocalIdx)
+            If pageType = &HD Then maxLocal = maxLocalLeaf Else maxLocal = maxLocalIdx
             If numCells > 0 Then sPage = rdr.bPage
             For cellIdx = 0 To numCells - 1
                 cellOff = rdr.bPage(ptrOff + 2 * cellIdx) * 256& _
@@ -4089,6 +4549,9 @@ Private Sub ReadSQLitePage(ByRef rdr As SQLITE_DB_READER _
     If walOff > 0 Then
         Get #rdr.walFileNum, walOff, dst
     Else
+        If pno > rdr.dbMaxPage Then
+            Err.Raise vbErrInvalidFormatInResourceFile, "ReadSQLitePage"
+        End If
         Get #rdr.dbFileNum, (pno - 1) * rdr.pageSize + 1, dst
     End If
 End Sub
@@ -4129,7 +4592,7 @@ Private Sub ReadSQLitePayload(ByRef rdr As SQLITE_DB_READER _
     Else
         minLocal = ((rdr.usableSize - 12) * 32) \ 255 - 23
         kLocal = minLocal + ((payLen - minLocal) Mod (rdr.usableSize - 4))
-        localSize = IIf(kLocal <= maxLocal, kLocal, minLocal)
+        If kLocal <= maxLocal Then localSize = kLocal Else localSize = minLocal
         If localSize < 0 Or payPos + localSize + 4 > rdr.usableSize Then
             Err.Raise vbErrInvalidFormatInResourceFile, "ReadSQLitePayload"
         End If
@@ -4154,6 +4617,9 @@ Private Sub ReadSQLitePayload(ByRef rdr As SQLITE_DB_READER _
             payOff = payOff + takeBytes
             remBytes = remBytes - takeBytes
         Loop
+        If remBytes > 0 Then
+            Err.Raise vbErrInvalidFormatInResourceFile, "ReadSQLitePayload"
+        End If
     End If
 End Sub
 Private Function ParseSQLiteRecord(ByRef rdr As SQLITE_DB_READER _
@@ -4190,7 +4656,7 @@ Private Function ParseSQLiteRecord(ByRef rdr As SQLITE_DB_READER _
         Case 1 To 4:  cLen = st
         Case 5:       cLen = 6
         Case 6, 7:    cLen = 8
-        Case Else:    cLen = (st - IIf((st And 1) = 0, 12, 13)) \ 2
+        Case Else:    cLen = (st - 12) \ 2
         End Select
         rdr.colST(c) = st
         rdr.colOff(c) = dataPos
@@ -4523,6 +4989,14 @@ Private Function ReadSQLToken(ByRef s As String _
     End If
 End Function
 Private Function ReadSQLiteInt31(ByRef buf() As Byte, ByRef pos As Long) As Long
+    If pos <= UBound(buf) Then
+        Dim b0 As Long: b0 = buf(pos)
+        If b0 < &H80& Then
+            pos = pos + 1
+            ReadSQLiteInt31 = b0
+            Exit Function
+        End If
+    End If
     Dim d As Double: d = ReadSQLiteVarint(buf, pos)
     If d < 0# Or d > 2147483647# Then
         ReadSQLiteInt31 = -1
@@ -4685,8 +5159,19 @@ Public Function MoveFile(ByRef sourcePath As String _
     If LenB(sourcePath) = 0 Then Exit Function
     If LenB(destinationPath) = 0 Then Exit Function
     If Not IsFile(sourcePath) Then Exit Function
-    If IsFile(destinationPath) Then Exit Function
     If IsFolder(destinationPath) Then Exit Function
+    '
+    Dim fixedSrc As String: fixedSrc = FixPathSeparators(sourcePath)
+    Dim fixedDst As String: fixedDst = FixPathSeparators(destinationPath)
+    Dim isCaseRename As Boolean
+    If StrComp(fixedSrc, fixedDst, vbTextCompare) = 0 Then
+        Dim leafPos As Long: leafPos = InStrRev(fixedSrc, PATH_SEPARATOR)
+        isCaseRename = (StrComp(Mid$(fixedSrc, leafPos + 1) _
+                              , Mid$(fixedDst, leafPos + 1), vbBinaryCompare) <> 0)
+        If Not isCaseRename Then Exit Function
+    ElseIf IsFile(destinationPath) Then
+        Exit Function
+    End If
     '
     #If Mac Then
         On Error Resume Next
@@ -4720,7 +5205,19 @@ Public Function MoveFile(ByRef sourcePath As String _
         If MoveFile Then Exit Function
         '
         'Fallback (e.g. long paths > 259 chars where FSO.MoveFile fails)
-        If CopyFile(sourcePath, destinationPath, failIfExists:=True) Then
+        If isCaseRename Then
+            Dim tempFile As String
+            Do
+                tempFile = fixedDst & ".ft_" & CLng(Rnd() * 899999 + 100000)
+            Loop Until Not IsFile(tempFile) And Not IsFolder(tempFile)
+            If CopyFile(sourcePath, tempFile, failIfExists:=True) Then
+                If DeleteFile(sourcePath) Then
+                    MoveFile = CopyFile(tempFile, destinationPath, failIfExists:=True)
+                    If Not MoveFile Then CopyFile tempFile, sourcePath, failIfExists:=True
+                End If
+                DeleteFile tempFile
+            End If
+        ElseIf CopyFile(sourcePath, destinationPath, failIfExists:=True) Then
             MoveFile = DeleteFile(sourcePath)
             If Not MoveFile Then DeleteFile destinationPath 'Revert if locked
         End If
@@ -4735,16 +5232,27 @@ Public Function MoveFolder(ByRef sourcePath As String _
     If LenB(sourcePath) = 0 Then Exit Function
     If LenB(destinationPath) = 0 Then Exit Function
     If Not IsFolder(sourcePath) Then Exit Function
-    If IsFolder(destinationPath) Then Exit Function
     '
     Dim fixedSrc As String: fixedSrc = BuildPath(sourcePath, vbNullString)
     Dim fixedDst As String: fixedDst = BuildPath(destinationPath, vbNullString)
-    If IsPathInRoot(fixedDst, fixedSrc) Then Exit Function
+    If IsRootOnlyPath(fixedSrc) Or IsRootOnlyPath(fixedDst) Then Exit Function
+    '
+    Dim isCaseRename As Boolean
+    If StrComp(fixedSrc, fixedDst, vbTextCompare) = 0 Then
+        Dim srcTrim As String: srcTrim = Left$(fixedSrc, Len(fixedSrc) - 1)
+        Dim dstTrim As String: dstTrim = Left$(fixedDst, Len(fixedDst) - 1)
+        Dim leafPos As Long:   leafPos = InStrRev(srcTrim, PATH_SEPARATOR)
+        isCaseRename = (StrComp(Mid$(srcTrim, leafPos + 1) _
+                              , Mid$(dstTrim, leafPos + 1), vbBinaryCompare) <> 0)
+        If Not isCaseRename Then Exit Function
+    Else
+        If IsFolder(destinationPath) Then Exit Function
+        If IsFile(destinationPath) Then Exit Function
+        If IsPathInRoot(fixedDst, fixedSrc) Then Exit Function
+    End If
     '
     fixedSrc = Left$(fixedSrc, Len(fixedSrc) - 1)
     fixedDst = Left$(fixedDst, Len(fixedDst) - 1)
-    If LenB(fixedSrc) = 0 Or Right$(fixedSrc, 1) = ":" Then Exit Function
-    If LenB(fixedDst) = 0 Or Right$(fixedDst, 1) = ":" Then Exit Function
     '
     #If Mac Then
         On Error Resume Next
@@ -4768,6 +5276,18 @@ Public Function MoveFolder(ByRef sourcePath As String _
         On Error GoTo 0
         If MoveFolder Then Exit Function
     #End If
+    '
+    If isCaseRename Then
+        Dim tempDir As String
+        Do
+            tempDir = fixedDst & "_ft_" & CLng(Rnd() * 899999 + 100000)
+        Loop Until Not IsFolder(tempDir) And Not IsFile(tempDir)
+        If MoveFolder(fixedSrc, tempDir) Then
+            MoveFolder = MoveFolder(tempDir, fixedDst)
+            If Not MoveFolder Then MoveFolder tempDir, fixedSrc
+        End If
+        Exit Function
+    End If
     '
     'If all else failed, first make a copy and then delete the source
     If Not CopyFolder(fixedSrc, fixedDst, True) Then 'Revert
@@ -4840,8 +5360,9 @@ Public Sub ReadBytes(ByRef filePath As String, ByRef result() As Byte)
                 If Len(normPath) <= MAX_FILE_PATH_LEN Then
                     If ReadBytesViaStream(normPath, result) Then Exit Sub
                 End If
+                Dim tempBase As String: tempBase = GetAsciiTempDir()
                 Do
-                    tempCopyPath = BuildPath(Environ$("TEMP") _
+                    tempCopyPath = BuildPath(tempBase _
                                  , "ft_" & CLng(Rnd() * 899999 + 100000) & ".tmp")
                 Loop Until Not IsFile(tempCopyPath)
                 If CopyFileW(StrPtr(extPath), StrPtr(tempCopyPath), 1) = 0 Then

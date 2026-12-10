@@ -74,7 +74,9 @@ Public Function IS_FILE(ByRef filePaths As Variant) As Variant
     '
     On Error GoTo ErrorHandler
     If Not IsArray(filePaths) Then
-        If Not (IsError(filePaths) Or IsEmpty(filePaths)) Then
+        If IsError(filePaths) Or IsEmpty(filePaths) Then
+            IS_FILE = False
+        Else
             IS_FILE = LibFileTools.IsFile(CStr(filePaths))
         End If
         Exit Function
@@ -88,14 +90,18 @@ Public Function IS_FILE(ByRef filePaths As Variant) As Variant
     Case 1
         ReDim res(LBound(filePaths) To UBound(filePaths))
         For i = LBound(filePaths) To UBound(filePaths)
-            res(i) = LibFileTools.IsFile(CStr(filePaths(i)))
+            If Not (IsError(filePaths(i)) Or IsEmpty(filePaths(i))) Then
+                res(i) = LibFileTools.IsFile(CStr(filePaths(i)))
+            End If
         Next i
     Case 2
         ReDim res(LBound(filePaths, 1) To UBound(filePaths, 1) _
                 , LBound(filePaths, 2) To UBound(filePaths, 2))
         For i = LBound(filePaths, 1) To UBound(filePaths, 1)
             For j = LBound(filePaths, 2) To UBound(filePaths, 2)
-                res(i, j) = LibFileTools.IsFile(CStr(filePaths(i, j)))
+                If Not (IsError(filePaths(i, j)) Or IsEmpty(filePaths(i, j))) Then
+                    res(i, j) = LibFileTools.IsFile(CStr(filePaths(i, j)))
+                End If
             Next j
         Next i
     Case Else
@@ -124,7 +130,9 @@ Public Function IS_FOLDER(ByRef folderPaths As Variant) As Variant
     '
     On Error GoTo ErrorHandler
     If Not IsArray(folderPaths) Then
-        If Not (IsError(folderPaths) Or IsEmpty(folderPaths)) Then
+        If IsError(folderPaths) Or IsEmpty(folderPaths) Then
+            IS_FOLDER = False
+        Else
             IS_FOLDER = LibFileTools.IsFolder(CStr(folderPaths))
         End If
         Exit Function
@@ -138,14 +146,18 @@ Public Function IS_FOLDER(ByRef folderPaths As Variant) As Variant
     Case 1
         ReDim res(LBound(folderPaths) To UBound(folderPaths))
         For i = LBound(folderPaths) To UBound(folderPaths)
-            res(i) = LibFileTools.IsFolder(CStr(folderPaths(i)))
+            If Not (IsError(folderPaths(i)) Or IsEmpty(folderPaths(i))) Then
+                res(i) = LibFileTools.IsFolder(CStr(folderPaths(i)))
+            End If
         Next i
     Case 2
         ReDim res(LBound(folderPaths, 1) To UBound(folderPaths, 1) _
                 , LBound(folderPaths, 2) To UBound(folderPaths, 2))
         For i = LBound(folderPaths, 1) To UBound(folderPaths, 1)
             For j = LBound(folderPaths, 2) To UBound(folderPaths, 2)
-                res(i, j) = LibFileTools.IsFolder(CStr(folderPaths(i, j)))
+                If Not (IsError(folderPaths(i, j)) Or IsEmpty(folderPaths(i, j))) Then
+                    res(i, j) = LibFileTools.IsFolder(CStr(folderPaths(i, j)))
+                End If
             Next j
         Next i
     Case Else
@@ -175,7 +187,7 @@ Public Function LOCAL_PATH(ByRef fullPaths As Variant _
     '
     On Error GoTo ErrorHandler
     If Not IsArray(fullPaths) Then
-        If IsError(fullPaths) Then
+        If IsError(fullPaths) Or IsEmpty(fullPaths) Then
             LOCAL_PATH = CVErr(xlErrNA)
         Else
             LOCAL_PATH = LibFileTools.GetLocalPath(CStr(fullPaths), , returnInputOnFail)
@@ -239,7 +251,7 @@ Public Function REMOTE_PATH(ByRef fullPaths As Variant _
     '
     On Error GoTo ErrorHandler
     If Not IsArray(fullPaths) Then
-        If IsError(fullPaths) Then
+        If IsError(fullPaths) Or IsEmpty(fullPaths) Then
             REMOTE_PATH = CVErr(xlErrNA)
         Else
             REMOTE_PATH = LibFileTools.GetRemotePath(CStr(fullPaths), , returnInputOnFail)
