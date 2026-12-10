@@ -91,12 +91,12 @@ Option Private Module
         Private Declare PtrSafe Function CopyFileW Lib "kernel32" (ByVal lpExistingFileName As LongPtr, ByVal lpNewFileName As LongPtr, ByVal bFailIfExists As Long) As Long
         Private Declare PtrSafe Function DeleteFileW Lib "kernel32" (ByVal lpFileName As LongPtr) As Long
         Private Declare PtrSafe Function RemoveDirectoryW Lib "kernel32" (ByVal lpPathName As LongPtr) As Long
-        Private Declare PtrSafe Function GetFileSecurity Lib "advapi32.dll" Alias "GetFileSecurityA" (ByVal lpFileName As String, ByVal RequestedInformation As Long, pSecurityDescriptor As Byte, ByVal nLength As Long, lpnLengthNeeded As Long) As Long
-        Private Declare PtrSafe Function GetSecurityDescriptorOwner Lib "advapi32.dll" (pSecurityDescriptor As Byte, pOwner As LongPtr, lpbOwnerDefaulted As LongPtr) As Long
-        Private Declare PtrSafe Function LookupAccountSid Lib "advapi32.dll" Alias "LookupAccountSidA" (ByVal lpSystemName As String, ByVal Sid As LongPtr, ByVal Name As String, cbName As Long, ByVal ReferencedDomainName As String, cbReferencedDomainName As Long, peUse As LongPtr) As Long
+        Private Declare PtrSafe Function GetFileSecurityW Lib "advapi32.dll" (ByVal lpFileName As LongPtr, ByVal RequestedInformation As Long, ByVal pSecurityDescriptor As LongPtr, ByVal nLength As Long, ByRef lpnLengthNeeded As Long) As Long
+        Private Declare PtrSafe Function GetSecurityDescriptorOwner Lib "advapi32.dll" (ByVal pSecurityDescriptor As LongPtr, ByRef pOwner As LongPtr, ByRef lpbOwnerDefaulted As Long) As Long
+        Private Declare PtrSafe Function LookupAccountSidW Lib "advapi32.dll" (ByVal lpSystemName As LongPtr, ByVal Sid As LongPtr, ByVal Name As LongPtr, ByRef cchName As Long, ByVal ReferencedDomainName As LongPtr, ByRef cchReferencedDomainName As Long, ByRef peUse As Long) As Long
         Private Declare PtrSafe Function MultiByteToWideChar Lib "kernel32" (ByVal codePage As Long, ByVal dwFlags As Long, ByVal lpMultiByteStr As LongPtr, ByVal cbMultiByte As Long, ByVal lpWideCharStr As LongPtr, ByVal cchWideChar As Long) As Long
         Private Declare PtrSafe Function WideCharToMultiByte Lib "kernel32" (ByVal codePage As Long, ByVal dwFlags As Long, ByVal lpWideCharStr As LongPtr, ByVal cchWideChar As Long, ByVal lpMultiByteStr As LongPtr, ByVal cbMultiByte As Long, ByVal lpDefaultChar As LongPtr, ByVal lpUsedDefaultChar As LongPtr) As Long
-        Private Declare PtrSafe Function SHGetKnownFolderPath Lib "shell32" (ByRef rfID As GUID, ByVal dwFlags As Long, ByVal hToken As Long, ByRef pszPath As LongPtr) As Long
+        Private Declare PtrSafe Function SHGetKnownFolderPath Lib "shell32" (ByRef rfID As GUID, ByVal dwFlags As Long, ByVal hToken As LongPtr, ByRef pszPath As LongPtr) As Long
         Private Declare PtrSafe Function CLSIDFromString Lib "ole32" (ByVal lpszGuid As LongPtr, ByRef pGuid As GUID) As Long
         Private Declare PtrSafe Function lstrlenW Lib "kernel32" (ByVal lpString As LongPtr) As Long
         Private Declare PtrSafe Sub CoTaskMemFree Lib "ole32" (ByVal hMem As LongPtr)
@@ -107,9 +107,9 @@ Option Private Module
         Private Declare Function CopyFileW Lib "kernel32" (ByVal lpExistingFileName As Long, ByVal lpNewFileName As Long, ByVal bFailIfExists As Long) As Long
         Private Declare Function DeleteFileW Lib "kernel32" (ByVal lpFileName As Long) As Long
         Private Declare Function RemoveDirectoryW Lib "kernel32" (ByVal lpPathName As Long) As Long
-        Private Declare Function GetFileSecurity Lib "advapi32.dll" Alias "GetFileSecurityA" (ByVal lpFileName As String, ByVal RequestedInformation As Long, pSecurityDescriptor As Byte, ByVal nLength As Long, lpnLengthNeeded As Long) As Long
-        Private Declare Function GetSecurityDescriptorOwner Lib "advapi32.dll" (pSecurityDescriptor As Byte, pOwner As Long, lpbOwnerDefaulted As Long) As Long
-        Private Declare Function LookupAccountSid Lib "advapi32.dll" Alias "LookupAccountSidA" (ByVal lpSystemName As String, ByVal Sid As Long, ByVal Name As String, cbName As Long, ByVal ReferencedDomainName As String, cbReferencedDomainName As Long, peUse As Long) As Long
+        Private Declare Function GetFileSecurityW Lib "advapi32.dll" (ByVal lpFileName As Long, ByVal RequestedInformation As Long, ByVal pSecurityDescriptor As Long, ByVal nLength As Long, ByRef lpnLengthNeeded As Long) As Long
+        Private Declare Function GetSecurityDescriptorOwner Lib "advapi32.dll" (ByVal pSecurityDescriptor As Long, ByRef pOwner As Long, ByRef lpbOwnerDefaulted As Long) As Long
+        Private Declare Function LookupAccountSidW Lib "advapi32.dll" (ByVal lpSystemName As Long, ByVal Sid As Long, ByVal Name As Long, ByRef cchName As Long, ByVal ReferencedDomainName As Long, ByRef cchReferencedDomainName As Long, ByRef peUse As Long) As Long
         Private Declare Function MultiByteToWideChar Lib "kernel32" (ByVal codePage As Long, ByVal dwFlags As Long, ByVal lpMultiByteStr As Long, ByVal cchMultiByte As Long, ByVal lpWideCharStr As Long, ByVal cchWideChar As Long) As Long
         Private Declare Function WideCharToMultiByte Lib "kernel32" (ByVal codePage As Long, ByVal dwFlags As Long, ByVal lpWideCharStr As Long, ByVal cchWideChar As Long, ByVal lpMultiByteStr As Long, ByVal cchMultiByte As Long, ByVal lpDefaultChar As Long, ByVal lpUsedDefaultChar As Long) As Long
         Private Declare Function SHGetKnownFolderPath Lib "shell32" (rfID As Any, ByVal dwFlags As Long, ByVal hToken As Long, ppszPath As Long) As Long
@@ -1404,39 +1404,59 @@ End Function
 '*******************************************************************************
 #If Windows Then
 Public Function GetFileOwner(ByRef filePath As String) As String
+    If LenB(filePath) = 0 Then Exit Function
+    '
     Const osi As Long = 1 'OWNER_SECURITY_INFORMATION
+    Const maxFileLen As Long = 259
+    Dim targetPath As String: targetPath = filePath
     Dim sdSize As Long
     '
     'Get SECURITY_DESCRIPTOR required Buffer Size
-    GetFileSecurity filePath, osi, 0, 0&, sdSize
+    GetFileSecurityW StrPtr(targetPath), osi, 0, 0&, sdSize
+    If sdSize = 0 And Len(targetPath) > maxFileLen Then
+        targetPath = FixPathSeparators(targetPath)
+        If Left$(targetPath, 2) = "\\" Then
+            targetPath = "\\?\UNC" & Mid$(targetPath, 2)
+        Else
+            targetPath = "\\?\" & targetPath
+        End If
+        GetFileSecurityW StrPtr(targetPath), osi, 0, 0&, sdSize
+    End If
     If sdSize = 0 Then Exit Function
     '
-    'Size the SECURITY_DESCRIPTOR buffer
+    'Size and populate the SECURITY_DESCRIPTOR buffer
     Dim sd() As Byte: ReDim sd(0 To sdSize - 1)
-    '
-    'Get SECURITY_DESCRIPTOR buffer
-    If GetFileSecurity(filePath, osi, sd(0), sdSize, sdSize) = 0 Then
+    If GetFileSecurityW(StrPtr(targetPath), osi, VarPtr(sd(0)), sdSize, sdSize) = 0 Then
         Exit Function
     End If
     '
-    'Get owner SSID
+    'Get owner SID
     Dim pOwner As LongPtr
-    If GetSecurityDescriptorOwner(sd(0), pOwner, 0&) = 0 Then Exit Function
+    Dim ownerDefaulted As Long
+    If GetSecurityDescriptorOwner(VarPtr(sd(0)), pOwner, ownerDefaulted) = 0 Then
+        Exit Function
+    End If
+    If pOwner = 0 Then Exit Function
     '
-    'Get name and domain length
-    Dim nameLen As Long, domainLen As Long
-    LookupAccountSid vbNullString, pOwner, vbNullString _
-                   , nameLen, vbNullString, domainLen, 0&
+    'Get name and domain length (includes null terminators on probe)
+    Dim nameLen As Long
+    Dim domainLen As Long
+    Dim sidUse As Long
+    LookupAccountSidW 0, pOwner, 0, nameLen, 0, domainLen, sidUse
     If nameLen = 0 Then Exit Function
     '
-    'Get name and domain
-    Dim owName As String: owName = Space$(nameLen - 1) '-1 less Null Char
-    Dim owDomain As String: owDomain = Space$(domainLen - 1)
-    If LookupAccountSid(vbNullString, pOwner, owName _
-                      , nameLen, owDomain, domainLen, 0&) = 0 Then Exit Function
+    'Get name and domain (upon success, lengths exclude null terminators)
+    Dim owName As String:   owName = Space$(nameLen)
+    Dim owDomain As String: If domainLen > 0 Then owDomain = Space$(domainLen)
+    Dim ptrDomain As LongPtr: If domainLen > 0 Then ptrDomain = StrPtr(owDomain)
+    If LookupAccountSidW(0, pOwner, StrPtr(owName), nameLen _
+                       , ptrDomain, domainLen, sidUse) = 0 Then Exit Function
     '
-    'Return result
-    GetFileOwner = owDomain & PATH_SEPARATOR & owName
+    If domainLen > 0 Then
+        GetFileOwner = Left$(owDomain, domainLen) & PATH_SEPARATOR & Left$(owName, nameLen)
+    Else
+        GetFileOwner = Left$(owName, nameLen)
+    End If
 End Function
 #End If
 
