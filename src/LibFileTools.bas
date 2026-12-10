@@ -966,7 +966,16 @@ Public Function CreateFolder(ByRef folderPath As String _
         #If Mac Then
             MkDir v
         #Else
-            GetFSO.CreateFolder v
+            Const maxDirLen As Long = 247
+            If Len(v) > maxDirLen Then
+                If Left$(v, 2) = "\\" Then
+                    GetFSO.CreateFolder "\\?\UNC" & Mid$(v, 2)
+                Else
+                    GetFSO.CreateFolder "\\?\" & v
+                End If
+            Else
+                GetFSO.CreateFolder v
+            End If
         #End If
         If Err.Number <> 0 Then Exit For
     Next v
@@ -1106,8 +1115,9 @@ Public Function FixFileName(ByRef nameToFix As String) As String
     '
     resultName = Replace(nameToFix, ":", vbNullString)
     resultName = Replace(resultName, "/", vbNullString)
+    resultName = Replace(resultName, vbNullChar, vbNullString)
     '
-    'Names cannot start with a space character
+    'Names cannot start with a period character
     Do While Mid$(resultName, i, 1) = "."
         i = i + 1
     Loop
@@ -1118,24 +1128,62 @@ End Function
 #Else
 Public Function FixFileName(ByRef nameToFix As String _
                           , Optional ByVal isFATFileSystem As Boolean = False) As String
-    Dim resultName As String: resultName = nameToFix
-    Dim v As Variant
+    Dim bLen As Long: bLen = LenB(nameToFix)
+    If bLen = 0 Then Exit Function
     '
-    For Each v In ForbiddenNameChars(addCaret:=isFATFileSystem)
-        resultName = Replace(resultName, v, vbNullString)
-    Next v
+    Static isForbidden(0 To 127) As Boolean
+    If Not isForbidden(0) Then
+        Dim c As Long
+        For c = 0 To 31 'ASCII control characters and the null character
+            isForbidden(c) = True
+        Next c
+        Dim v As Variant
+        For Each v In Array(34, 42, 47, 58, 60, 62, 63, 92, 124) ' " * / : < > ? \ |
+            isForbidden(v) = True
+        Next v
+    End If
+    isForbidden(94) = isFATFileSystem '^
     '
-    'Names cannot end in a space or a period character
-    Const dotSpace As String = ". "
-    Dim nameLen As Long: nameLen = Len(resultName)
-    Dim i As Long:       i = nameLen
+    Dim b() As Byte: b = nameToFix
+    Dim outPos As Long
+    Dim i As Long
+    Dim lo As Byte
+    Dim hi As Byte
     '
-    If i = 0 Then Exit Function
-    Do While InStr(1, dotSpace, Mid$(resultName, i, 1)) > 0
-        i = i - 1
-        If i = 0 Then Exit Function
+    For i = 0 To bLen - 2 Step 2
+        lo = b(i)
+        hi = b(i + 1)
+        If hi <> 0 Or lo > 127 Then
+            If outPos < i Then
+                b(outPos) = lo
+                b(outPos + 1) = hi
+            End If
+            outPos = outPos + 2
+        ElseIf Not isForbidden(lo) Then
+            If outPos < i Then
+                b(outPos) = lo
+                b(outPos + 1) = 0
+            End If
+            outPos = outPos + 2
+        End If
+    Next i
+    If outPos = 0 Then Exit Function
+    '
+    'Names cannot end in a space (32) or a period (46) character
+    Do While outPos > 0
+        If b(outPos - 1) <> 0 Then Exit Do
+        lo = b(outPos - 2)
+        If lo <> 46 And lo <> 32 Then Exit Do
+        outPos = outPos - 2
     Loop
-    If i < nameLen Then resultName = Left$(resultName, i)
+    If outPos = 0 Then Exit Function
+    '
+    Dim resultName As String
+    If outPos = bLen Then
+        resultName = nameToFix
+    Else
+        resultName = LeftB$(b, outPos)
+    End If
     If IsReservedName(resultName) Then Exit Function
     '
     FixFileName = resultName
@@ -1143,39 +1191,8 @@ End Function
 #End If
 
 '*******************************************************************************
-'Returns a collection of forbidden characters for a file/folder name
-'Ability to add the caret ^ char - forbidden on FAT file systems but not on NTFS
-'*******************************************************************************
-#If Windows Then
-Private Function ForbiddenNameChars(ByVal addCaret As Boolean) As Collection
-    Static collForbiddenChars As Collection
-    Static hasCaret As Boolean
-    '
-    If collForbiddenChars Is Nothing Then
-        Set collForbiddenChars = New Collection
-        Dim v As Variant
-        Dim i As Long
-        '
-        For Each v In Split(":,*,?,"",<,>,|,\,/", ",")
-            collForbiddenChars.Add v
-        Next v
-        For i = 0 To 31 'ASCII control characters and the null character
-            collForbiddenChars.Add Chr$(i)
-        Next i
-    End If
-    If hasCaret And Not addCaret Then
-        collForbiddenChars.Remove 1
-    ElseIf Not hasCaret And addCaret Then
-        collForbiddenChars.Add Item:="^", Before:=1
-    End If
-    hasCaret = addCaret
-    '
-    Set ForbiddenNameChars = collForbiddenChars
-End Function
-#End If
-
-'*******************************************************************************
-'Windows file/folder reserved names: com1 to com9, lpt1 to lpt9, con, nul, prn
+'Windows file/folder reserved names: com0 to com9, lpt0 to lpt9, con, nul, prn,
+'   aux (including superscript 1-3 variants and names followed by extensions)
 '*******************************************************************************
 #If Windows Then
 Private Function IsReservedName(ByRef nameToCheck As String) As Boolean
@@ -1184,14 +1201,26 @@ Private Function IsReservedName(ByRef nameToCheck As String) As Boolean
     '
     If collReservedNames Is Nothing Then
         Set collReservedNames = New Collection
-        For Each v In Split("com1,com2,com3,com4,com5,com6,com7,com8,com9," _
-                          & "lpt1,lpt2,lpt3,lpt4,lpt5,lpt6,lpt7,lpt8,lpt9," _
+        For Each v In Split("com0,com1,com2,com3,com4,com5,com6,com7,com8,com9," _
+                          & "lpt0,lpt1,lpt2,lpt3,lpt4,lpt5,lpt6,lpt7,lpt8,lpt9," _
                           & "con,nul,prn,aux", ",")
             collReservedNames.Add Empty, v
         Next v
+        For Each v In Array(ChrW$(&HB9), ChrW$(&HB2), ChrW$(&HB3))
+            collReservedNames.Add Empty, "com" & v
+            collReservedNames.Add Empty, "lpt" & v
+        Next v
     End If
+    Dim stem As String
+    Dim dotPos As Long: dotPos = InStr(1, nameToCheck, ".")
+    If dotPos > 0 Then
+        stem = RTrim$(Left$(nameToCheck, dotPos - 1))
+    Else
+        stem = nameToCheck
+    End If
+    If Len(stem) < 3 Or Len(stem) > 4 Then Exit Function
     On Error Resume Next
-    collReservedNames.Item nameToCheck
+    collReservedNames.Item stem
     IsReservedName = (Err.Number = 0)
     On Error GoTo 0
 End Function
@@ -4196,6 +4225,8 @@ End Function
 'Checks if the contents of a folder can be edited
 '*******************************************************************************
 Public Function IsFolderEditable(ByRef folderPath As String) As Boolean
+    If Not IsFolder(folderPath) Then Exit Function
+    '
     Dim tempFolder As String
     Dim fixedPath As String: fixedPath = BuildPath(folderPath, vbNullString)
     '
@@ -4203,11 +4234,25 @@ Public Function IsFolderEditable(ByRef folderPath As String) As Boolean
         tempFolder = fixedPath & Rnd()
     Loop Until Not IsFolder(tempFolder)
     '
-    On Error Resume Next
-    MkDir tempFolder
-    IsFolderEditable = (Err.Number = 0)
-    If IsFolderEditable Then RmDir tempFolder
-    On Error GoTo 0
+    #If Mac Then
+        On Error Resume Next
+        MkDir tempFolder
+        IsFolderEditable = (Err.Number = 0)
+        If IsFolderEditable Then RmDir tempFolder
+        On Error GoTo 0
+    #Else
+        Const maxDirLen As Long = 247
+        If Len(tempFolder) <= maxDirLen And Not (tempFolder Like "*[! -~]*") Then
+            On Error Resume Next
+            MkDir tempFolder
+            IsFolderEditable = (Err.Number = 0)
+            If IsFolderEditable Then RmDir tempFolder
+            On Error GoTo 0
+        Else
+            IsFolderEditable = CreateFolder(tempFolder, failIfExists:=True)
+            If IsFolderEditable Then DeleteFolder tempFolder, False
+        End If
+    #End If
 End Function
 
 '*******************************************************************************
