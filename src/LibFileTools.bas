@@ -1393,45 +1393,59 @@ Private Sub AddFilesTo(ByVal collTarget As Collection _
         Const maxDirLen As Long = 247 'To be updated
     #Else
         Const maxDirLen As Long = 247
+        Const nonASCII As String = "*[! -~]*"
     #End If
     Const errBadFileNameOrNumber As Long = 52
     Dim fileName As String
-    Dim fullPath As String
     Dim collTemp As New Collection
-    Dim dirFailed As Boolean
+    Dim useFSO As Boolean
     Dim v As Variant
     Dim fixedPath As String: fixedPath = BuildPath(folderPath, vbNullString)
     '
-    On Error Resume Next
-    fileName = Dir(fixedPath, fAttribute)
-    dirFailed = (Err.Number = errBadFileNameOrNumber) 'Unsupported Unicode
-    On Error GoTo 0
-    '
-    Do While LenB(fileName) > 0
-        collTemp.Add fileName
-        If InStr(1, fileName, "?") > 0 Then 'Unsupported Unicode
-            Set collTemp = New Collection
-            dirFailed = True
-            Exit Do
-        End If
-        fileName = Dir
-    Loop
-    If dirFailed Or Len(fixedPath) > maxDirLen Then
-        #If Mac Then
-
-        #Else
+    #If Windows Then
+        useFSO = (Len(fixedPath) > maxDirLen)
+        If Not useFSO Then useFSO = (fixedPath Like nonASCII)
+    #End If
+    If Not useFSO Then
+        On Error Resume Next
+        fileName = Dir(fixedPath, fAttribute)
+        useFSO = (Err.Number = errBadFileNameOrNumber) 'Unsupported Unicode
+        On Error GoTo 0
+        '
+        Do While LenB(fileName) > 0
+            If InStr(1, fileName, "?") > 0 Then 'Unsupported Unicode
+                Set collTemp = New Collection
+                useFSO = True
+                Exit Do
+            End If
+            collTemp.Add fileName
+            fileName = Dir
+        Loop
+    End If
+    #If Windows Then
+        If useFSO Then
             Dim fsoFile As Object
             Dim fsoFolder As Object: Set fsoFolder = GetFSOFolder(fixedPath)
-            '
             If Not fsoFolder Is Nothing Then
-                With fsoFolder
-                    For Each fsoFile In .Files
+                Dim exclAttr As Long
+                If (fAttribute And vbHidden) = 0 Then exclAttr = vbHidden
+                If (fAttribute And vbSystem) = 0 Then exclAttr = exclAttr Or vbSystem
+                On Error Resume Next
+                If exclAttr = 0 Then
+                    For Each fsoFile In fsoFolder.Files
                         collTemp.Add fsoFile.Name
                     Next fsoFile
-                End With
+                Else
+                    For Each fsoFile In fsoFolder.Files
+                        If (fsoFile.Attributes And exclAttr) = 0 Then
+                            collTemp.Add fsoFile.Name
+                        End If
+                    Next fsoFile
+                End If
+                On Error GoTo 0
             End If
-        #End If
-    End If
+        End If
+    #End If
     For Each v In collTemp
         collTarget.Add fixedPath & v
     Next v
@@ -1446,8 +1460,8 @@ Private Function GetFSOFolder(ByRef folderPath As String) As Object
     If Not IsFolder(folderPath) Then Exit Function
     '
     Dim fso As Object: Set fso = GetFSO()
+    If fso Is Nothing Then Exit Function
     Dim fsoFolder As Object
-    Dim tempFolder As Object
     '
     On Error Resume Next
     Set fsoFolder = fso.GetFolder(folderPath)
@@ -1463,6 +1477,10 @@ Private Function GetFSOFolder(ByRef folderPath As String) As Object
         End If
         Do
             i = InStrRev(parentPath, ps)
+            If i < 3 Then
+                On Error GoTo 0
+                Exit Function
+            End If
             folderName = Mid$(parentPath, i + 1)
             parentPath = Left$(parentPath, i - 1)
             '
@@ -1475,13 +1493,20 @@ Private Function GetFSOFolder(ByRef folderPath As String) As Object
             Set fsoFolder = fso.GetFolder(parentPath)
         Loop Until Err.Number = 0
         Do
+            Err.Clear
             Set fsoFolder = fso.GetFolder(fsoFolder.ShortPath) 'Fix .SubFolders
             Set fsoFolder = fsoFolder.SubFolders(collNames(1))
+            If Err.Number <> 0 Then
+                On Error GoTo 0
+                Exit Function
+            End If
             collNames.Remove 1
         Loop Until collNames.Count = 0
     End If
-    On Error GoTo 0
+    Err.Clear
     Set GetFSOFolder = fso.GetFolder(fsoFolder.ShortPath) 'Fix .Files Bug
+    If Err.Number <> 0 Then Set GetFSOFolder = Nothing
+    On Error GoTo 0
 End Function
 #End If
 
