@@ -1910,19 +1910,54 @@ End Function
 '*******************************************************************************
 Public Function GetRelativePath(ByRef fullPath As String _
                               , ByRef relativeToFullPath As String) As String
-    Dim fPath As String
-    Dim rPath As String
+    If LenB(fullPath) = 0 Or LenB(relativeToFullPath) = 0 Then Exit Function
     '
-    fPath = GetLocalPath(fullPath, , True)
-    rPath = GetLocalPath(relativeToFullPath, , True)
+    Dim fPath As String: fPath = GetLocalPath(fullPath, , True)
+    Dim rPath As String: rPath = GetLocalPath(relativeToFullPath, , True)
+    '
+    If InStr(1, fPath, "https://", vbTextCompare) = 1 _
+    Or InStr(1, rPath, "https://", vbTextCompare) = 1 Then Exit Function
     '
     Const ps As String = PATH_SEPARATOR
-    Dim fParent As String
-    Dim rParent As String
+    fPath = FixPathSeparators(fPath)
+    rPath = FixPathSeparators(rPath)
+    '
+    Dim i As Long
+    If Right$(rPath, 1) <> ps Then
+        If IsFile(rPath) Then
+            i = InStrRev(rPath, ps)
+            If i = 0 Then Exit Function
+            rPath = Left$(rPath, i)
+        Else
+            rPath = rPath & ps
+        End If
+    End If
+    If Len(rPath) > Len(fPath) Then
+        If StrComp(fPath & ps, Left$(rPath, Len(fPath) + 1), vbTextCompare) = 0 Then
+            fPath = fPath & ps
+        End If
+    End If
+    '
+    Dim minRootPos As Long
+    #If Mac Then
+        If Left$(fPath, 1) <> ps Or Left$(rPath, 1) <> ps Then Exit Function
+        minRootPos = 1
+    #Else
+        If Left$(fPath, 2) = "\\" Or Left$(rPath, 2) = "\\" Then
+            If Left$(fPath, 2) <> "\\" Or Left$(rPath, 2) <> "\\" Then Exit Function
+            i = InStr(3, rPath, ps)
+            If i > 0 Then minRootPos = InStr(i + 1, rPath, ps)
+            If minRootPos = 0 Then Exit Function
+        ElseIf Mid$(fPath, 2, 2) = ":\" And Mid$(rPath, 2, 2) = ":\" Then
+            minRootPos = 3
+        Else
+            Exit Function
+        End If
+    #End If
+    '
     Dim prevPos As Long
     Dim currPos As Long
     Dim diff As Long
-    Dim isRFile As Boolean
     '
     Do
         prevPos = currPos
@@ -1930,25 +1965,22 @@ Public Function GetRelativePath(ByRef fullPath As String _
         If currPos <> InStr(prevPos + 1, rPath, ps) Then Exit Do
         diff = currPos - prevPos - 1
         If diff > 0 Then
-            fParent = Mid$(fPath, prevPos + 1, diff)
-            rParent = Mid$(rPath, prevPos + 1, diff)
-            If StrComp(fParent, rParent, vbTextCompare) <> 0 Then Exit Do
+            If StrComp(Mid$(fPath, prevPos + 1, diff) _
+                     , Mid$(rPath, prevPos + 1, diff), vbTextCompare) <> 0 Then Exit Do
         End If
     Loop Until currPos = 0
-    If prevPos = 0 Then Exit Function
+    If prevPos < minRootPos Then Exit Function
     '
     fPath = Mid$(fPath, prevPos + 1)
-    isRFile = IsFile(rPath)
     rPath = Mid$(rPath, prevPos + 1)
     '
+    Dim psCount As Long
     If LenB(rPath) > 0 Then
-        Dim psCount As Long
         currPos = 0
         Do
             currPos = InStr(currPos + 1, rPath, ps)
-            psCount = psCount + 1
+            If currPos > 0 Then psCount = psCount + 1
         Loop Until currPos = 0
-        If Right$(rPath, 1) = ps Or isRFile Then psCount = psCount - 1
     End If
     If psCount > 0 Then
         GetRelativePath = Replace(Space$(psCount), " ", ".." & ps) & fPath
