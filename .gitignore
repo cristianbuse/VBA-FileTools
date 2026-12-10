@@ -12,4 +12,6 @@ Thumbs.db
 
 # Diagnostics output
 DiagnosticsOD.txt
-test/TestLibFileTools.bas
+
+# Local test suite
+src/test/

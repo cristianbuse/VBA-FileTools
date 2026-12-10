@@ -13,7 +13,7 @@ Just import the following code module(s) in your VBA Project:
 
 ## Usage
 
-A couple of demos saved in the [Demo](src/Demo/DemoLibFileTools.bas) module.
+Runnable usage examples are available in the [Demo](src/demo/DemoLibFileTools.bas) module.
 
 Public/Exposed methods:
  - BrowseForFiles             (Windows only)

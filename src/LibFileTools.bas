@@ -4595,10 +4595,10 @@ Public Function IsFile(ByRef filePath As String) As Boolean
     #Else
         Const maxFileLen As Long = 259
         On Error Resume Next
-        If Len(filePath) > maxFileLen Then
-            If Left$(filePath, 4) = "\\?\" Then
-                IsFile = GetFSO().FileExists(filePath)
-            ElseIf Left$(filePath, 2) = "\\" Then
+        If Left$(filePath, 4) = "\\?\" Then
+            IsFile = GetFSO().FileExists(filePath)
+        ElseIf Len(filePath) > maxFileLen Then
+            If Left$(filePath, 2) = "\\" Then
                 IsFile = GetFSO().FileExists("\\?\UNC" & Mid$(filePath, 2))
             Else
                 IsFile = GetFSO().FileExists("\\?\" & filePath)
@@ -4625,10 +4625,10 @@ Public Function IsFolder(ByRef folderPath As String) As Boolean
     #Else
         Const maxDirLen As Long = 247
         On Error Resume Next
-        If Len(folderPath) > maxDirLen Then
-            If Left$(folderPath, 4) = "\\?\" Then
-                IsFolder = GetFSO().FolderExists(folderPath)
-            ElseIf Left$(folderPath, 2) = "\\" Then
+        If Left$(folderPath, 4) = "\\?\" Then
+            IsFolder = GetFSO().FolderExists(folderPath)
+        ElseIf Len(folderPath) > maxDirLen Then
+            If Left$(folderPath, 2) = "\\" Then
                 IsFolder = GetFSO().FolderExists("\\?\UNC" & Mid$(folderPath, 2))
             Else
                 IsFolder = GetFSO().FolderExists("\\?\" & folderPath)
