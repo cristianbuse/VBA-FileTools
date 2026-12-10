@@ -13,5 +13,5 @@ Thumbs.db
 # Diagnostics output
 DiagnosticsOD.txt
 
-# Local test suite
 src/test/
+src/test/TestLocalRemote.bas
