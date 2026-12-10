@@ -4822,10 +4822,48 @@ Public Sub ReadBytes(ByRef filePath As String, ByRef result() As Byte)
         Exit Sub
     End If
     '
+    Dim openPath As String: openPath = filePath
+    #If Windows Then
+        Const maxFileLen As Long = 259
+        Const nonASCII As String = "*[! -~]*"
+        Dim tempCopyPath As String
+        '
+        If Left$(openPath, 4) = "\\?\" Or Len(openPath) > maxFileLen _
+        Or (openPath Like nonASCII) Then
+            Dim extPath As String
+            If Left$(openPath, 4) = "\\?\" Then
+                extPath = openPath
+            ElseIf Left$(openPath, 2) = "\\" Then
+                extPath = "\\?\UNC" & Mid$(openPath, 2)
+            Else
+                extPath = "\\?\" & openPath
+            End If
+            On Error Resume Next
+            openPath = FixPathSeparators(GetFSO().GetFile(extPath).ShortPath)
+            On Error GoTo 0
+            '
+            If LenB(openPath) = 0 Or Len(openPath) > maxFileLen _
+            Or (openPath Like nonASCII) Then
+                Dim normPath As String: normPath = FixPathSeparators(filePath)
+                If Len(normPath) <= maxFileLen Then
+                    If ReadBytesViaStream(normPath, result) Then Exit Sub
+                End If
+                Do
+                    tempCopyPath = BuildPath(Environ$("TEMP") _
+                                 , "ft_" & CLng(Rnd() * 899999 + 100000) & ".tmp")
+                Loop Until Not IsFile(tempCopyPath)
+                If CopyFileW(StrPtr(extPath), StrPtr(tempCopyPath), 1) = 0 Then
+                    Err.Raise vbErrPathFileAccessError, "ReadBytes", "Cannot access file"
+                End If
+                openPath = tempCopyPath
+            End If
+        End If
+    #End If
+    '
     Dim fileNumber As Long: fileNumber = FreeFile()
     '
     On Error GoTo CleanUp
-    Open filePath For Binary Access Read As #fileNumber
+    Open openPath For Binary Access Read As #fileNumber
     Dim size As Long: size = LOF(fileNumber)
     If size > 0 Then
         ReDim result(0 To size - 1)
@@ -4834,6 +4872,9 @@ Public Sub ReadBytes(ByRef filePath As String, ByRef result() As Byte)
         Erase result
     End If
     Close #fileNumber
+    #If Windows Then
+        If LenB(tempCopyPath) > 0 Then Call DeleteFileW(StrPtr(tempCopyPath))
+    #End If
 Exit Sub
 CleanUp:
     Dim errNum As Long:    errNum = Err.Number
@@ -4841,9 +4882,34 @@ CleanUp:
     Dim errDesc As String: errDesc = Err.Description
     On Error Resume Next
     Close #fileNumber
+    #If Windows Then
+        If LenB(tempCopyPath) > 0 Then Call DeleteFileW(StrPtr(tempCopyPath))
+    #End If
     On Error GoTo 0
     Err.Raise errNum, errSrc, errDesc
 End Sub
+#If Windows Then
+Private Function ReadBytesViaStream(ByRef filePath As String _
+                                  , ByRef result() As Byte) As Boolean
+    On Error GoTo Fail
+    Dim stm As Object: Set stm = CreateObject("ADODB.Stream")
+    stm.Type = 1 'adTypeBinary
+    stm.Open
+    stm.LoadFromFile filePath
+    If stm.Size > 0 Then
+        result = stm.Read
+    Else
+        Erase result
+    End If
+    stm.Close
+    ReadBytesViaStream = True
+    Exit Function
+Fail:
+    On Error Resume Next
+    If Not stm Is Nothing Then stm.Close
+    On Error GoTo 0
+End Function
+#End If
 
 '*******************************************************************************
 'Creates a text file used for diagnosing OneDrive logic issues
