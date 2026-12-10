@@ -453,9 +453,14 @@ Private Type SQLITE_DB_READER
     pageSize As Long
     usableSize As Long
     maxVisitPages As Long
-    walOffsets As Collection
+    walOffsets() As Long
+    walMaxPage As Long
+    walCount As Long
     bPage() As Byte
     bOvf() As Byte
+    colST() As Long
+    colOff() As Long
+    colLen() As Long
 End Type
 
 #If Mac Then
@@ -3754,7 +3759,9 @@ Private Function OpenSQLiteReader(ByRef dbPath As String _
     Dim bHdr(0 To 99) As Byte
     Dim dbSize As Long
     '
-    Set rdr.walOffsets = New Collection
+    Erase rdr.walOffsets
+    rdr.walMaxPage = 0
+    rdr.walCount = 0
     rdr.dbFileNum = FreeFile()
     Open dbPath For Binary Access Read As #rdr.dbFileNum
     dbSize = LOF(rdr.dbFileNum)
@@ -3772,11 +3779,14 @@ Private Function OpenSQLiteReader(ByRef dbPath As String _
         Err.Raise vbErrInvalidFormatInResourceFile, "OpenSQLiteReader"
     End If
     rdr.usableSize = rdr.pageSize - bHdr(20)
+    If rdr.usableSize < 480 Then
+        Err.Raise vbErrInvalidFormatInResourceFile, "OpenSQLiteReader"
+    End If
     ReDim rdr.bPage(0 To rdr.pageSize - 1)
     ReDim rdr.bOvf(0 To rdr.pageSize - 1)
     '
     If hasWal Then ReadSQLiteWalOffsets rdr, walPath
-    rdr.maxVisitPages = (dbSize \ rdr.pageSize) + rdr.walOffsets.Count + 16
+    rdr.maxVisitPages = (dbSize \ rdr.pageSize) + rdr.walCount + 16
     OpenSQLiteReader = True
 End Function
 Private Sub CloseSQLiteReader(ByRef rdr As SQLITE_DB_READER)
@@ -3807,8 +3817,12 @@ Private Sub ReadSQLiteWalOffsets(ByRef rdr As SQLITE_DB_READER _
     Dim walPos As Long
     Dim frmPno As Long
     Dim frmDbSz As Double
-    Dim pendKeys As New Collection
-    Dim pendOffs As New Collection
+    Dim pendPnos() As Long: ReDim pendPnos(1 To 64)
+    Dim pendOffs() As Long: ReDim pendOffs(1 To 64)
+    Dim pendCnt As Long
+    Dim pendCap As Long:    pendCap = 64
+    Dim walCap As Long
+    Dim pno As Long
     Dim i As Long
     '
     rdr.walFileNum = FreeFile()
@@ -3827,7 +3841,7 @@ Private Sub ReadSQLiteWalOffsets(ByRef rdr As SQLITE_DB_READER _
     Or ckS1 <> ReadUInt32BEDbl(bWalHdr, 28) Then Exit Sub
     '
     walPos = 33
-    Do While walPos + 24 + rdr.pageSize - 1 <= walSize
+    Do While walSize - walPos >= 23 + rdr.pageSize
         Get #rdr.walFileNum, walPos, bFrmHdr
         For i = 0 To 7
             If bFrmHdr(8 + i) <> bWalHdr(16 + i) Then Exit Sub
@@ -3839,19 +3853,39 @@ Private Sub ReadSQLiteWalOffsets(ByRef rdr As SQLITE_DB_READER _
         Or ckS1 <> ReadUInt32BEDbl(bFrmHdr, 20) Then Exit Sub
         '
         frmPno = ReadUInt32BE(bFrmHdr, 0)
-        If frmPno <= 0 Then Exit Sub
+        If frmPno <= 0 Or frmPno > &H1000000 Then Exit Sub
         frmDbSz = ReadUInt32BEDbl(bFrmHdr, 4)
-        pendKeys.Add CStr(frmPno)
-        pendOffs.Add walPos + 24
+        pendCnt = pendCnt + 1
+        If pendCnt > pendCap Then
+            pendCap = pendCap * 2
+            ReDim Preserve pendPnos(1 To pendCap)
+            ReDim Preserve pendOffs(1 To pendCap)
+        End If
+        pendPnos(pendCnt) = frmPno
+        pendOffs(pendCnt) = walPos + 24
         If frmDbSz > 0# Then 'Commit frame
-            For i = 1 To pendKeys.Count
-                On Error Resume Next
-                rdr.walOffsets.Remove pendKeys(i)
-                On Error GoTo 0
-                rdr.walOffsets.Add pendOffs(i), pendKeys(i)
+            For i = 1 To pendCnt
+                pno = pendPnos(i)
+                If pno > walCap Then
+                    walCap = walCap * 2
+                    If walCap < 256 Then walCap = 256
+                    If walCap < pno Then walCap = pno * 2
+                    ReDim Preserve rdr.walOffsets(1 To walCap)
+                End If
+                If pno > rdr.walMaxPage Then rdr.walMaxPage = pno
+                If rdr.walOffsets(pno) = 0 Then rdr.walCount = rdr.walCount + 1
+                rdr.walOffsets(pno) = pendOffs(i)
             Next i
-            Set pendKeys = New Collection
-            Set pendOffs = New Collection
+            If frmDbSz < CDbl(rdr.walMaxPage) Then
+                For i = CLng(frmDbSz) + 1 To rdr.walMaxPage
+                    If rdr.walOffsets(i) <> 0 Then
+                        rdr.walOffsets(i) = 0
+                        rdr.walCount = rdr.walCount - 1
+                    End If
+                Next i
+                rdr.walMaxPage = CLng(frmDbSz)
+            End If
+            pendCnt = 0
         End If
         walPos = walPos + 24 + rdr.pageSize
     Loop
@@ -3899,6 +3933,7 @@ Private Sub WalkSQLiteBTree(ByRef rdr As SQLITE_DB_READER _
                           , ByRef outSchemaSql As String _
                           , ByRef outdirs As DirsInfo _
                           , Optional ByVal targetTable As String = "od_clientfolder_records")
+    If rootPage <= 0 Then Exit Sub
     Dim stack() As Long: ReDim stack(1 To 64)
     Dim sp As Long: sp = 1
     Dim visited As Long
@@ -3911,9 +3946,17 @@ Private Sub WalkSQLiteBTree(ByRef rdr As SQLITE_DB_READER _
     Dim cellIdx As Long
     Dim pos As Long
     Dim payLen As Long
+    Dim maxLocalLeaf As Long: maxLocalLeaf = rdr.usableSize - 35
+    Dim maxLocalIdx As Long:  maxLocalIdx = ((rdr.usableSize - 12) * 64) \ 255 - 23
+    Dim maxLocal As Long
+    Dim sPage As String
     Dim bPay() As Byte
+    Dim sPay As String
     Dim done As Boolean
     '
+    ReDim rdr.colST(0 To maxCol)
+    ReDim rdr.colOff(0 To maxCol)
+    ReDim rdr.colLen(0 To maxCol)
     stack(1) = rootPage
     Do While sp > 0 And Not done
         pno = stack(sp)
@@ -3929,56 +3972,90 @@ Private Sub WalkSQLiteBTree(ByRef rdr As SQLITE_DB_READER _
         numCells = rdr.bPage(hdrBase + 3) * 256& + rdr.bPage(hdrBase + 4)
         '
         If pageType = &H5 Or pageType = &H2 Then 'Interior table or index
+            ptrOff = hdrBase + 12
+            If ptrOff + 2 * numCells > rdr.usableSize Then
+                Err.Raise vbErrInvalidFormatInResourceFile, "WalkSQLiteBTree"
+            End If
             If sp + numCells + 1 > UBound(stack) Then
                 ReDim Preserve stack(1 To (sp + numCells + 1) * 2)
             End If
             sp = sp + 1
             stack(sp) = ReadUInt32BE(rdr.bPage, hdrBase + 8)
-            ptrOff = hdrBase + 12
+            If pageType = &H2 And numCells > 0 Then sPage = rdr.bPage
             For cellIdx = numCells - 1 To 0 Step -1
                 cellOff = rdr.bPage(ptrOff + 2 * cellIdx) * 256& _
                         + rdr.bPage(ptrOff + 2 * cellIdx + 1)
+                If cellOff < hdrBase + 12 Or cellOff + 4 >= rdr.usableSize Then
+                    Err.Raise vbErrInvalidFormatInResourceFile, "WalkSQLiteBTree"
+                End If
                 sp = sp + 1
                 stack(sp) = ReadUInt32BE(rdr.bPage, cellOff)
                 If pageType = &H2 Then 'Interior index cells hold live rows
                     pos = cellOff + 4
-                    payLen = CLng(ReadSQLiteVarint(rdr.bPage, pos))
-                    ReadSQLitePayload rdr, pageType, pos, payLen, bPay
-                    done = ParseSQLiteRecord(bPay, payLen, isSchemaMode, maxCol _
-                                           , idxResID, idxParID, idxName _
-                                           , targetTable, outRootPage _
-                                           , outSchemaSql, outdirs)
-                    If done Then Exit For
+                    payLen = ReadSQLiteInt31(rdr.bPage, pos)
+                    If payLen > 0 Then
+                        If payLen <= maxLocalIdx And pos + payLen <= rdr.usableSize Then
+                            done = ParseSQLiteRecord(rdr, rdr.bPage, sPage, pos, payLen _
+                                                   , isSchemaMode, maxCol, idxResID _
+                                                   , idxParID, idxName, targetTable _
+                                                   , outRootPage, outSchemaSql, outdirs)
+                        Else
+                            ReadSQLitePayload rdr, pageType, pos, payLen, bPay
+                            sPay = bPay
+                            done = ParseSQLiteRecord(rdr, bPay, sPay, 0, payLen _
+                                                   , isSchemaMode, maxCol, idxResID _
+                                                   , idxParID, idxName, targetTable _
+                                                   , outRootPage, outSchemaSql, outdirs)
+                        End If
+                        If done Then Exit For
+                    End If
                 End If
             Next cellIdx
         ElseIf pageType = &HD Or pageType = &HA Then 'Leaf table or index
             ptrOff = hdrBase + 8
+            If ptrOff + 2 * numCells > rdr.usableSize Then
+                Err.Raise vbErrInvalidFormatInResourceFile, "WalkSQLiteBTree"
+            End If
+            maxLocal = IIf(pageType = &HD, maxLocalLeaf, maxLocalIdx)
+            If numCells > 0 Then sPage = rdr.bPage
             For cellIdx = 0 To numCells - 1
                 cellOff = rdr.bPage(ptrOff + 2 * cellIdx) * 256& _
                         + rdr.bPage(ptrOff + 2 * cellIdx + 1)
+                If cellOff < hdrBase + 8 Or cellOff >= rdr.usableSize Then
+                    Err.Raise vbErrInvalidFormatInResourceFile, "WalkSQLiteBTree"
+                End If
                 pos = cellOff
-                payLen = CLng(ReadSQLiteVarint(rdr.bPage, pos))
+                payLen = ReadSQLiteInt31(rdr.bPage, pos)
                 If pageType = &HD Then ReadSQLiteVarint rdr.bPage, pos 'Skip rowid
-                ReadSQLitePayload rdr, pageType, pos, payLen, bPay
-                done = ParseSQLiteRecord(bPay, payLen, isSchemaMode, maxCol _
-                                       , idxResID, idxParID, idxName _
-                                       , targetTable, outRootPage _
-                                       , outSchemaSql, outdirs)
-                If done Then Exit For
+                If payLen > 0 Then
+                    If payLen <= maxLocal And pos + payLen <= rdr.usableSize Then
+                        done = ParseSQLiteRecord(rdr, rdr.bPage, sPage, pos, payLen _
+                                               , isSchemaMode, maxCol, idxResID _
+                                               , idxParID, idxName, targetTable _
+                                               , outRootPage, outSchemaSql, outdirs)
+                    Else
+                        ReadSQLitePayload rdr, pageType, pos, payLen, bPay
+                        sPay = bPay
+                        done = ParseSQLiteRecord(rdr, bPay, sPay, 0, payLen _
+                                               , isSchemaMode, maxCol, idxResID _
+                                               , idxParID, idxName, targetTable _
+                                               , outRootPage, outSchemaSql, outdirs)
+                    End If
+                    If done Then Exit For
+                End If
             Next cellIdx
+        Else
+            Err.Raise vbErrInvalidFormatInResourceFile, "WalkSQLiteBTree"
         End If
     Loop
 End Sub
 Private Sub ReadSQLitePage(ByRef rdr As SQLITE_DB_READER _
                          , ByVal pno As Long _
                          , ByRef dst() As Byte)
+    If pno <= 0 Then Err.Raise vbErrInvalidFormatInResourceFile, "ReadSQLitePage"
     Dim walOff As Long
     '
-    If rdr.walOffsets.Count > 0 Then
-        On Error Resume Next
-        walOff = rdr.walOffsets(CStr(pno))
-        On Error GoTo 0
-    End If
+    If pno <= rdr.walMaxPage Then walOff = rdr.walOffsets(pno)
     If walOff > 0 Then
         Get #rdr.walFileNum, walOff, dst
     Else
@@ -4000,6 +4077,7 @@ Private Sub ReadSQLitePayload(ByRef rdr As SQLITE_DB_READER _
     Dim kLocal As Long
     Dim localSize As Long
     Dim ovfPno As Long
+    Dim ovfSteps As Long
     Dim payOff As Long
     Dim remBytes As Long
     Dim takeBytes As Long
@@ -4012,6 +4090,9 @@ Private Sub ReadSQLitePayload(ByRef rdr As SQLITE_DB_READER _
     End If
     ReDim bPay(0 To payLen - 1)
     If payLen <= maxLocal Then
+        If payPos + payLen > rdr.usableSize Then
+            Err.Raise vbErrInvalidFormatInResourceFile, "ReadSQLitePayload"
+        End If
         For i = 0 To payLen - 1
             bPay(i) = rdr.bPage(payPos + i)
         Next i
@@ -4019,6 +4100,9 @@ Private Sub ReadSQLitePayload(ByRef rdr As SQLITE_DB_READER _
         minLocal = ((rdr.usableSize - 12) * 32) \ 255 - 23
         kLocal = minLocal + ((payLen - minLocal) Mod (rdr.usableSize - 4))
         localSize = IIf(kLocal <= maxLocal, kLocal, minLocal)
+        If localSize < 0 Or payPos + localSize + 4 > rdr.usableSize Then
+            Err.Raise vbErrInvalidFormatInResourceFile, "ReadSQLitePayload"
+        End If
         For i = 0 To localSize - 1
             bPay(i) = rdr.bPage(payPos + i)
         Next i
@@ -4026,6 +4110,10 @@ Private Sub ReadSQLitePayload(ByRef rdr As SQLITE_DB_READER _
         payOff = localSize
         remBytes = payLen - localSize
         Do While remBytes > 0 And ovfPno > 0
+            ovfSteps = ovfSteps + 1
+            If ovfSteps > rdr.maxVisitPages Then
+                Err.Raise vbErrInvalidFormatInResourceFile, "ReadSQLitePayload"
+            End If
             ReadSQLitePage rdr, ovfPno, rdr.bOvf
             ovfPno = ReadUInt32BE(rdr.bOvf, 0)
             takeBytes = rdr.usableSize - 4
@@ -4038,7 +4126,10 @@ Private Sub ReadSQLitePayload(ByRef rdr As SQLITE_DB_READER _
         Loop
     End If
 End Sub
-Private Function ParseSQLiteRecord(ByRef bPay() As Byte _
+Private Function ParseSQLiteRecord(ByRef rdr As SQLITE_DB_READER _
+                                 , ByRef buf() As Byte _
+                                 , ByRef sBuf As String _
+                                 , ByVal baseOff As Long _
                                  , ByVal payLen As Long _
                                  , ByVal isSchemaMode As Boolean _
                                  , ByVal maxCol As Long _
@@ -4049,21 +4140,21 @@ Private Function ParseSQLiteRecord(ByRef bPay() As Byte _
                                  , ByRef outRootPage As Long _
                                  , ByRef outSchemaSql As String _
                                  , ByRef outdirs As DirsInfo) As Boolean
-    If payLen <= 0 Then Exit Function
-    Dim colST() As Long:  ReDim colST(0 To maxCol)
-    Dim colOff() As Long: ReDim colOff(0 To maxCol)
-    Dim colLen() As Long: ReDim colLen(0 To maxCol)
-    Dim pos As Long
-    Dim hdrLen As Long
-    Dim dataPos As Long
+    Dim payEnd As Long: payEnd = baseOff + payLen
+    If payLen <= 0 Or baseOff < 0 Or payEnd > UBound(buf) + 1 Then Exit Function
+    Dim pos As Long:    pos = baseOff
+    Dim hdrLen As Long: hdrLen = ReadSQLiteInt31(buf, pos)
+    If hdrLen <= 0 Then Exit Function
+    Dim hdrEnd As Long: hdrEnd = baseOff + hdrLen
+    If hdrEnd < pos Or hdrEnd > payEnd Then Exit Function
+    Dim dataPos As Long: dataPos = hdrEnd
     Dim c As Long
     Dim st As Long
     Dim cLen As Long
     '
-    hdrLen = CLng(ReadSQLiteVarint(bPay, pos))
-    dataPos = hdrLen
-    Do While pos < hdrLen And c <= maxCol
-        st = CLng(ReadSQLiteVarint(bPay, pos))
+    Do While pos < hdrEnd And c <= maxCol
+        st = ReadSQLiteInt31(buf, pos)
+        If st < 0 Then Exit Function
         Select Case st
         Case 0, 8, 9: cLen = 0
         Case 1 To 4:  cLen = st
@@ -4071,49 +4162,47 @@ Private Function ParseSQLiteRecord(ByRef bPay() As Byte _
         Case 6, 7:    cLen = 8
         Case Else:    cLen = (st - IIf((st And 1) = 0, 12, 13)) \ 2
         End Select
-        colST(c) = st
-        colOff(c) = dataPos
-        colLen(c) = cLen
+        rdr.colST(c) = st
+        rdr.colOff(c) = dataPos
+        rdr.colLen(c) = cLen
         dataPos = dataPos + cLen
         c = c + 1
     Loop
-    If c <= maxCol Then Exit Function
+    If c <= maxCol Or dataPos > payEnd Then Exit Function
     '
-    Dim sPay As String: sPay = bPay
     Dim isASCII As Boolean
     If isSchemaMode Then 'sqlite_schema: 0=type, 1=name, 3=rootpage, 4=sql
-        If colST(0) < 13 Or (colST(0) And 1) = 0 Then Exit Function
-        If LCase$(DecodeSQLiteText(bPay, sPay, colOff(0), colLen(0), isASCII)) _
+        If rdr.colST(0) < 15 Or (rdr.colST(0) And 1) = 0 Then Exit Function
+        If LCase$(DecodeSQLiteText(buf, sBuf, rdr.colOff(0), rdr.colLen(0), isASCII)) _
            <> "table" Then Exit Function
-        If colST(1) < 13 Or (colST(1) And 1) = 0 Then Exit Function
-        If StrComp(DecodeSQLiteText(bPay, sPay, colOff(1), colLen(1), isASCII) _
+        If rdr.colST(1) < 15 Or (rdr.colST(1) And 1) = 0 Then Exit Function
+        If StrComp(DecodeSQLiteText(buf, sBuf, rdr.colOff(1), rdr.colLen(1), isASCII) _
                  , targetTable, vbTextCompare) <> 0 Then Exit Function
-        If colST(3) = 8 Then
+        If rdr.colST(3) = 8 Then
             outRootPage = 0
-        ElseIf colST(3) = 9 Then
+        ElseIf rdr.colST(3) = 9 Then
             outRootPage = 1
-        ElseIf colST(3) >= 1 And colST(3) <= 4 Then
+        ElseIf rdr.colST(3) >= 1 And rdr.colST(3) <= 4 Then
             outRootPage = 0
-            For c = 0 To colLen(3) - 1
-                outRootPage = outRootPage * 256& + bPay(colOff(3) + c)
+            For c = 0 To rdr.colLen(3) - 1
+                outRootPage = outRootPage * 256& + buf(rdr.colOff(3) + c)
             Next c
         Else
             Exit Function
         End If
-        If colST(4) < 13 Or (colST(4) And 1) = 0 Then Exit Function
-        outSchemaSql = DecodeSQLiteText(bPay, sPay, colOff(4), colLen(4), isASCII)
+        If rdr.colST(4) < 15 Or (rdr.colST(4) And 1) = 0 Then Exit Function
+        outSchemaSql = DecodeSQLiteText(buf, sBuf, rdr.colOff(4), rdr.colLen(4), isASCII)
         ParseSQLiteRecord = True
-    Else 'od_ClientFolder_Records
-        If colST(idxResID) < 13 Or (colST(idxResID) And 1) = 0 _
-        Or colST(idxParID) < 13 Or (colST(idxParID) And 1) = 0 _
-        Or colST(idxName) < 13 Or (colST(idxName) And 1) = 0 Then Exit Function
+    Else 'od_ClientFolder_Records (skip root rows where parentResourceID is NULL/'')
+        If rdr.colST(idxResID) < 15 Or (rdr.colST(idxResID) And 1) = 0 _
+        Or rdr.colST(idxParID) < 15 Or (rdr.colST(idxParID) And 1) = 0 _
+        Or rdr.colST(idxName) < 15 Or (rdr.colST(idxName) And 1) = 0 Then Exit Function
         Dim dirID As String
-        dirID = DecodeSQLiteText(bPay, sPay, colOff(idxResID), colLen(idxResID), isASCII)
-        If LenB(dirID) = 0 Then Exit Function
+        dirID = DecodeSQLiteText(buf, sBuf, rdr.colOff(idxResID), rdr.colLen(idxResID), isASCII)
         Dim parentID As String
-        parentID = DecodeSQLiteText(bPay, sPay, colOff(idxParID), colLen(idxParID), isASCII)
+        parentID = DecodeSQLiteText(buf, sBuf, rdr.colOff(idxParID), rdr.colLen(idxParID), isASCII)
         Dim dirName As String
-        dirName = DecodeSQLiteText(bPay, sPay, colOff(idxName), colLen(idxName), isASCII)
+        dirName = DecodeSQLiteText(buf, sBuf, rdr.colOff(idxName), rdr.colLen(idxName), isASCII)
         '
         With outdirs
             On Error Resume Next
@@ -4142,59 +4231,309 @@ Private Sub ParseSQLiteTableCols(ByRef schemaSql As String _
     idxResID = -1
     idxParID = -1
     idxName = -1
-    Dim pOpen As Long:  pOpen = InStr(1, schemaSql, "(", vbBinaryCompare)
-    Dim pClose As Long: pClose = InStrRev(schemaSql, ")", , vbBinaryCompare)
-    If pOpen = 0 Or pClose <= pOpen Then Exit Sub
+    Dim cleanSql As String: cleanSql = StripSQLComments(schemaSql)
+    Dim sqlLen As Long:     sqlLen = Len(cleanSql)
+    Dim tPos As Long:       tPos = 1
+    Dim tok As String
+    Dim isQuoted As Boolean
+    Dim pOpen As Long
     '
-    Dim pDepth As Long
-    Dim segStart As Long: segStart = pOpen + 1
-    Dim colIdx As Long
-    Dim pkIdx As Long: pkIdx = -1
-    Dim i As Long
-    Dim ch As String
-    Dim colDef As String
-    Dim spPos As Long
-    '
-    For i = pOpen + 1 To pClose
-        ch = IIf(i = pClose, ",", Mid$(schemaSql, i, 1))
-        If ch = "(" Then
-            pDepth = pDepth + 1
-        ElseIf ch = ")" Then
-            If pDepth > 0 Then pDepth = pDepth - 1
-        ElseIf ch = "," And pDepth = 0 Then
-            colDef = Trim$(Replace(Replace(Replace( _
-                     Mid$(schemaSql, segStart, i - segStart), vbCr, " ") _
-                     , vbLf, " "), vbTab, " "))
-            If InStr(1, colDef, "primary key", vbTextCompare) > 0 _
-            And Left$(LCase$(colDef), 11) <> "primary key" Then pkIdx = colIdx
-            spPos = InStr(1, colDef, " ", vbBinaryCompare)
-            If spPos > 0 Then colDef = Left$(colDef, spPos - 1)
-            If Left$(colDef, 1) Like "[""`[]" And Len(colDef) >= 2 Then
-                colDef = Mid$(colDef, 2, Len(colDef) - 2)
-            End If
-            Select Case LCase$(colDef)
-            Case "resourceid":       idxResID = colIdx
-            Case "parentresourceid": idxParID = colIdx
-            Case "foldername":       idxName = colIdx
-            End Select
-            colIdx = colIdx + 1
-            segStart = i + 1
+    Do While tPos <= sqlLen
+        tok = ReadSQLToken(cleanSql, tPos, isQuoted)
+        If LenB(tok) = 0 And Not isQuoted Then Exit Sub
+        If Not isQuoted And tok = "(" Then
+            pOpen = tPos - 1
+            Exit Do
         End If
-    Next i
-    'In WITHOUT ROWID tables SQLite stores the PRIMARY KEY column first on disk
-    If InStr(1, schemaSql, "without rowid", vbTextCompare) > 0 And pkIdx > 0 Then
-        If idxResID = pkIdx Then idxResID = 0 Else If idxResID < pkIdx Then idxResID = idxResID + 1
-        If idxParID = pkIdx Then idxParID = 0 Else If idxParID < pkIdx Then idxParID = idxParID + 1
-        If idxName = pkIdx Then idxName = 0 Else If idxName < pkIdx Then idxName = idxName + 1
+    Loop
+    If pOpen = 0 Then Exit Sub
+    '
+    Dim pDepth As Long:   pDepth = 1
+    Dim segStart As Long: segStart = pOpen + 1
+    Dim pClose As Long
+    Dim inQuote As String
+    Dim ch As String
+    Dim i As Long: i = pOpen + 1
+    Dim colNames() As String: ReDim colNames(0 To 63)
+    Dim colCount As Long
+    Dim pkCols() As String:   ReDim pkCols(0 To 15)
+    Dim pkCount As Long
+    Dim seg As String
+    Dim sPos As Long
+    Dim isConstraint As Boolean
+    Dim subDepth As Long
+    Dim needCol As Boolean
+    Dim colName As String
+    '
+    Do While i <= sqlLen
+        ch = Mid$(cleanSql, i, 1)
+        If LenB(inQuote) > 0 Then
+            If ch = inQuote Then
+                If inQuote <> "]" And Mid$(cleanSql, i + 1, 1) = inQuote Then
+                    i = i + 1
+                Else
+                    inQuote = vbNullString
+                End If
+            End If
+        ElseIf ch = "'" Or ch = """" Or ch = "`" Then
+            inQuote = ch
+        ElseIf ch = "[" Then
+            inQuote = "]"
+        ElseIf ch = "(" Then
+            pDepth = pDepth + 1
+        ElseIf ch = ")" Or (ch = "," And pDepth = 1) Then
+            If ch = ")" Then pDepth = pDepth - 1
+            If pDepth = 0 Or (ch = "," And pDepth = 1) Then
+                seg = Mid$(cleanSql, segStart, i - segStart)
+                sPos = 1
+                tok = ReadSQLToken(seg, sPos, isQuoted)
+                If LenB(tok) > 0 Then
+                    isConstraint = False
+                    If Not isQuoted Then
+                        Select Case LCase$(tok)
+                        Case "constraint", "primary", "unique", "check", "foreign"
+                            isConstraint = True
+                        End Select
+                    End If
+                    If isConstraint Then
+                        If LCase$(tok) = "constraint" Then
+                            tok = ReadSQLToken(seg, sPos, isQuoted) 'Constraint name
+                            tok = ReadSQLToken(seg, sPos, isQuoted) 'Constraint type
+                        End If
+                        If Not isQuoted And LCase$(tok) = "primary" Then
+                            tok = ReadSQLToken(seg, sPos, isQuoted)
+                            If Not isQuoted And LCase$(tok) = "key" Then
+                                tok = ReadSQLToken(seg, sPos, isQuoted)
+                                If Not isQuoted And tok = "(" And pkCount = 0 Then
+                                    subDepth = 1
+                                    needCol = True
+                                    Do While sPos <= Len(seg)
+                                        tok = ReadSQLToken(seg, sPos, isQuoted)
+                                        If LenB(tok) = 0 And Not isQuoted Then Exit Do
+                                        If Not isQuoted And tok = "(" Then
+                                            subDepth = subDepth + 1
+                                        ElseIf Not isQuoted And tok = ")" Then
+                                            subDepth = subDepth - 1
+                                            If subDepth = 0 Then Exit Do
+                                        ElseIf Not isQuoted And tok = "," And subDepth = 1 Then
+                                            needCol = True
+                                        ElseIf needCol And subDepth = 1 Then
+                                            If pkCount > UBound(pkCols) Then
+                                                ReDim Preserve pkCols(0 To pkCount * 2)
+                                            End If
+                                            pkCols(pkCount) = LCase$(tok)
+                                            pkCount = pkCount + 1
+                                            needCol = False
+                                        End If
+                                    Loop
+                                End If
+                            End If
+                        End If
+                    Else
+                        colName = LCase$(tok)
+                        If colCount > UBound(colNames) Then
+                            ReDim Preserve colNames(0 To colCount * 2)
+                        End If
+                        colNames(colCount) = colName
+                        colCount = colCount + 1
+                        subDepth = 0
+                        Do While sPos <= Len(seg)
+                            tok = ReadSQLToken(seg, sPos, isQuoted)
+                            If LenB(tok) = 0 And Not isQuoted Then Exit Do
+                            If Not isQuoted And tok = "(" Then
+                                subDepth = subDepth + 1
+                            ElseIf Not isQuoted And tok = ")" Then
+                                If subDepth > 0 Then subDepth = subDepth - 1
+                            ElseIf subDepth = 0 And Not isQuoted And LCase$(tok) = "primary" Then
+                                tok = ReadSQLToken(seg, sPos, isQuoted)
+                                If Not isQuoted And LCase$(tok) = "key" And pkCount = 0 Then
+                                    pkCols(0) = colName
+                                    pkCount = 1
+                                End If
+                            End If
+                        Loop
+                    End If
+                End If
+                segStart = i + 1
+                If pDepth = 0 Then
+                    pClose = i
+                    Exit Do
+                End If
+            End If
+        End If
+        i = i + 1
+    Loop
+    If colCount = 0 Or pClose = 0 Then Exit Sub
+    '
+    Dim isWithoutRowID As Boolean
+    tPos = pClose + 1
+    Do While tPos <= sqlLen
+        tok = ReadSQLToken(cleanSql, tPos, isQuoted)
+        If LenB(tok) = 0 And Not isQuoted Then Exit Do
+        If Not isQuoted And LCase$(tok) = "without" Then
+            tok = ReadSQLToken(cleanSql, tPos, isQuoted)
+            If Not isQuoted And LCase$(tok) = "rowid" Then
+                isWithoutRowID = True
+                Exit Do
+            End If
+        End If
+    Loop
+    'In WITHOUT ROWID tables SQLite stores PRIMARY KEY columns first on disk
+    Dim finalCols() As String
+    If isWithoutRowID And pkCount > 0 Then
+        Dim isPK() As Boolean: ReDim isPK(0 To colCount - 1)
+        Dim p As Long
+        Dim k As Long
+        Dim dIdx As Long
+        ReDim finalCols(0 To colCount - 1)
+        For p = 0 To pkCount - 1
+            For k = 0 To colCount - 1
+                If Not isPK(k) And colNames(k) = pkCols(p) Then
+                    isPK(k) = True
+                    finalCols(dIdx) = colNames(k)
+                    dIdx = dIdx + 1
+                    Exit For
+                End If
+            Next k
+        Next p
+        For k = 0 To colCount - 1
+            If Not isPK(k) Then
+                finalCols(dIdx) = colNames(k)
+                dIdx = dIdx + 1
+            End If
+        Next k
+    Else
+        finalCols = colNames
     End If
+    For i = 0 To colCount - 1
+        Select Case finalCols(i)
+        Case "resourceid":       idxResID = i
+        Case "parentresourceid": idxParID = i
+        Case "foldername":       idxName = i
+        End Select
+    Next i
 End Sub
+Private Function StripSQLComments(ByRef sql As String) As String
+    Dim n As Long:   n = Len(sql)
+    Dim res As String: res = Space$(n)
+    Dim outPos As Long
+    Dim i As Long:   i = 1
+    Dim j As Long
+    Dim inQuote As String
+    Dim ch As String
+    '
+    Do While i <= n
+        ch = Mid$(sql, i, 1)
+        If LenB(inQuote) > 0 Then
+            outPos = outPos + 1
+            Mid$(res, outPos, 1) = ch
+            If ch = inQuote Then
+                If inQuote <> "]" And Mid$(sql, i + 1, 1) = inQuote Then
+                    i = i + 1
+                    outPos = outPos + 1
+                    Mid$(res, outPos, 1) = ch
+                Else
+                    inQuote = vbNullString
+                End If
+            End If
+        ElseIf ch = "-" And Mid$(sql, i + 1, 1) = "-" Then
+            j = InStr(i + 2, sql, vbLf, vbBinaryCompare)
+            If j = 0 Then j = InStr(i + 2, sql, vbCr, vbBinaryCompare)
+            outPos = outPos + 1
+            Mid$(res, outPos, 1) = " "
+            i = IIf(j = 0, n, j)
+        ElseIf ch = "/" And Mid$(sql, i + 1, 1) = "*" Then
+            j = InStr(i + 2, sql, "*/", vbBinaryCompare)
+            outPos = outPos + 1
+            Mid$(res, outPos, 1) = " "
+            i = IIf(j = 0, n, j + 1)
+        Else
+            If ch = "'" Or ch = """" Or ch = "`" Then
+                inQuote = ch
+            ElseIf ch = "[" Then
+                inQuote = "]"
+            ElseIf ch = vbCr Or ch = vbLf Or ch = vbTab Then
+                ch = " "
+            End If
+            outPos = outPos + 1
+            Mid$(res, outPos, 1) = ch
+        End If
+        i = i + 1
+    Loop
+    StripSQLComments = Left$(res, outPos)
+End Function
+Private Function ReadSQLToken(ByRef s As String _
+                            , ByRef pos As Long _
+                            , ByRef outQuoted As Boolean) As String
+    Dim n As Long: n = Len(s)
+    Dim ch As String
+    Dim endCh As String
+    Dim startPos As Long
+    '
+    outQuoted = False
+    Do While pos <= n
+        If Mid$(s, pos, 1) <> " " Then Exit Do
+        pos = pos + 1
+    Loop
+    If pos > n Then Exit Function
+    '
+    ch = Mid$(s, pos, 1)
+    If ch = """" Or ch = "'" Or ch = "`" Or ch = "[" Then
+        outQuoted = True
+        endCh = IIf(ch = "[", "]", ch)
+        pos = pos + 1
+        Do While pos <= n
+            ch = Mid$(s, pos, 1)
+            If ch = endCh Then
+                pos = pos + 1
+                If endCh <> "]" And pos <= n Then
+                    If Mid$(s, pos, 1) = endCh Then
+                        ReadSQLToken = ReadSQLToken & endCh
+                        pos = pos + 1
+                    Else
+                        Exit Function
+                    End If
+                Else
+                    Exit Function
+                End If
+            Else
+                ReadSQLToken = ReadSQLToken & ch
+                pos = pos + 1
+            End If
+        Loop
+    ElseIf ch = "(" Or ch = ")" Or ch = "," Then
+        pos = pos + 1
+        ReadSQLToken = ch
+    Else
+        startPos = pos
+        Do While pos <= n
+            ch = Mid$(s, pos, 1)
+            If ch = " " Or ch = "(" Or ch = ")" Or ch = "," Then Exit Do
+            pos = pos + 1
+        Loop
+        ReadSQLToken = Mid$(s, startPos, pos - startPos)
+    End If
+End Function
+Private Function ReadSQLiteInt31(ByRef buf() As Byte, ByRef pos As Long) As Long
+    Dim d As Double: d = ReadSQLiteVarint(buf, pos)
+    If d < 0# Or d > 2147483647# Then
+        ReadSQLiteInt31 = -1
+    Else
+        ReadSQLiteInt31 = CLng(d)
+    End If
+End Function
 Private Function ReadSQLiteVarint(ByRef buf() As Byte _
                                 , ByRef pos As Long) As Double
+    Dim maxPos As Long: maxPos = UBound(buf)
     Dim i As Long
     Dim b As Long
     Dim d As Double
     '
     For i = 1 To 8
+        If pos > maxPos Then
+            ReadSQLiteVarint = -1#
+            Exit Function
+        End If
         b = buf(pos)
         pos = pos + 1
         d = d * 128# + (b And &H7F&)
@@ -4203,6 +4542,10 @@ Private Function ReadSQLiteVarint(ByRef buf() As Byte _
             Exit Function
         End If
     Next i
+    If pos > maxPos Then
+        ReadSQLiteVarint = -1#
+        Exit Function
+    End If
     b = buf(pos)
     pos = pos + 1
     ReadSQLiteVarint = d * 256# + b
@@ -4611,43 +4954,50 @@ End Sub
 'Returns the installed OneDrive client version string (or vbNullString if unknown)
 '*******************************************************************************
 Private Function GetOneDriveVersion() As String
+    Static cachedVer As String
+    Static isCached As Boolean
+    If isCached Then
+        GetOneDriveVersion = cachedVer
+        Exit Function
+    End If
+    '
     On Error Resume Next
     #If Mac Then
-        GetOneDriveVersion = Trim$(Replace(Replace(MacScript( _
+        cachedVer = Trim$(Replace(Replace(MacScript( _
             "do shell script ""defaults read /Applications/OneDrive.app/" _
           & "Contents/Info CFBundleShortVersionString"""), vbCr, ""), vbLf, ""))
     #Else
-        Dim ver As String
-        ver = CreateObject("WScript.Shell").RegRead( _
-              "HKCU\Software\Microsoft\OneDrive\Version")
-        If LenB(ver) = 0 Then
-            ver = CreateObject("WScript.Shell").RegRead( _
-                  "HKLM\Software\Microsoft\OneDrive\Version")
+        Dim wsh As Object: Set wsh = CreateObject("WScript.Shell")
+        If Not wsh Is Nothing Then
+            cachedVer = Trim$(wsh.RegRead("HKCU\Software\Microsoft\OneDrive\Version"))
+            If LenB(cachedVer) = 0 Then
+                cachedVer = Trim$(wsh.RegRead("HKLM\Software\Microsoft\OneDrive\Version"))
+            End If
         End If
-        If LenB(ver) > 0 Then
-            GetOneDriveVersion = Trim$(ver)
-            Exit Function
-        End If
-        'Fallback: scan OneDrive install folders for version subdirectories
-        Dim vDir As Variant
-        Dim subName As String
-        Dim bestVer As String
-        For Each vDir In Array(Environ$("ProgramFiles") & "\Microsoft OneDrive\" _
-                             , Environ$("ProgramFiles(x86)") & "\Microsoft OneDrive\" _
-                             , Environ$("LOCALAPPDATA") & "\Microsoft\OneDrive\")
-            subName = Dir(CStr(vDir), vbDirectory)
-            Do While LenB(subName) > 0
-                If IsFourPartVersion(subName) Then
-                    If LenB(bestVer) = 0 Or IsNewerVersion(subName, bestVer) Then
-                        bestVer = subName
+        If LenB(cachedVer) = 0 Then
+            'Fallback: scan OneDrive install folders for version subdirectories
+            Dim vDir As Variant
+            Dim subName As String
+            Dim bestVer As String
+            For Each vDir In Array(Environ$("ProgramFiles") & "\Microsoft OneDrive\" _
+                                 , Environ$("ProgramFiles(x86)") & "\Microsoft OneDrive\" _
+                                 , Environ$("LOCALAPPDATA") & "\Microsoft\OneDrive\")
+                subName = Dir(CStr(vDir), vbDirectory)
+                Do While LenB(subName) > 0
+                    If IsFourPartVersion(subName) Then
+                        If LenB(bestVer) = 0 Or IsNewerVersion(subName, bestVer) Then
+                            bestVer = subName
+                        End If
                     End If
-                End If
-                subName = Dir(, vbDirectory)
-            Loop
-        Next vDir
-        GetOneDriveVersion = bestVer
+                    subName = Dir
+                Loop
+            Next vDir
+            cachedVer = bestVer
+        End If
     #End If
     On Error GoTo 0
+    isCached = True
+    GetOneDriveVersion = cachedVer
 End Function
 Private Function IsFourPartVersion(ByRef ver As String) As Boolean
     If Not (ver Like "*.*.*.*") Then Exit Function
