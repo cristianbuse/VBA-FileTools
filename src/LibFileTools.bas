@@ -894,20 +894,50 @@ Public Function CopyFile(ByRef sourcePath As String _
         CopyFile = (Err.Number = 0)
         On Error GoTo 0
     #Else
-        CopyFile = CBool(CopyFileW(StrPtr(sourcePath), StrPtr(destinationPath), failIfExists))
+        Const maxFileLen As Long = 259
+        Dim srcPath As String
+        Dim dstPath As String
+        If Len(sourcePath) > maxFileLen Then
+            srcPath = ToExtendedWinPath(sourcePath)
+        Else
+            srcPath = sourcePath
+        End If
+        If Len(destinationPath) > maxFileLen Then
+            dstPath = ToExtendedWinPath(destinationPath)
+        Else
+            dstPath = destinationPath
+        End If
+        CopyFile = CBool(CopyFileW(StrPtr(srcPath), StrPtr(dstPath), failIfExists))
         If Not CopyFile And Not failIfExists Then
             On Error Resume Next
             Const nonASCII As String = "*[! -~]*"
-            If destinationPath Like nonASCII Then
-                GetFSO().GetFile(destinationPath).Attributes = vbNormal
+            If Len(destinationPath) > maxFileLen _
+            Or Left$(destinationPath, 4) = "\\?\" _
+            Or (destinationPath Like nonASCII) Then
+                GetFSO().GetFile(dstPath).Attributes = vbNormal
             Else
                 SetAttr destinationPath, vbNormal
             End If
             On Error GoTo 0
-            CopyFile = CBool(CopyFileW(StrPtr(sourcePath), StrPtr(destinationPath), False))
+            CopyFile = CBool(CopyFileW(StrPtr(srcPath), StrPtr(dstPath), False))
         End If
     #End If
 End Function
+
+#If Windows Then
+Private Function ToExtendedWinPath(ByRef pathStr As String) As String
+    If Left$(pathStr, 4) = "\\?\" Then
+        ToExtendedWinPath = pathStr
+        Exit Function
+    End If
+    Dim cleanPath As String: cleanPath = FixPathSeparators(pathStr)
+    If Left$(cleanPath, 2) = "\\" Then
+        ToExtendedWinPath = "\\?\UNC" & Mid$(cleanPath, 2)
+    Else
+        ToExtendedWinPath = "\\?\" & cleanPath
+    End If
+End Function
+#End If
 
 '*******************************************************************************
 'Copies a folder. Ability to copy all subfolders
@@ -1033,7 +1063,14 @@ Public Function DeleteFile(ByRef filePath As String) As Boolean
     '
     On Error Resume Next
     #If Windows Then
-        GetFSO.DeleteFile filePath, True
+        Const maxFileLen As Long = 259
+        Dim targetPath As String
+        If Len(filePath) > maxFileLen Then
+            targetPath = ToExtendedWinPath(filePath)
+        Else
+            targetPath = filePath
+        End If
+        GetFSO.DeleteFile targetPath, True
         DeleteFile = (Err.Number = 0)
         If DeleteFile Then Exit Function
         Err.Clear
@@ -1045,7 +1082,7 @@ Public Function DeleteFile(ByRef filePath As String) As Boolean
     On Error GoTo 0
     '
     #If Windows Then
-        If Not DeleteFile Then DeleteFile = CBool(DeleteFileW(StrPtr(filePath)))
+        If Not DeleteFile Then DeleteFile = CBool(DeleteFileW(StrPtr(targetPath)))
     #End If
 End Function
 
@@ -1578,9 +1615,16 @@ Private Function GetFSOFolder(ByRef folderPath As String) As Object
     '
     Dim fso As Object: Set fso = GetFSO()
     If fso Is Nothing Then Exit Function
-    Dim fsoFolder As Object
     '
     On Error Resume Next
+    Set GetFSOFolder = fso.GetFolder(ToExtendedWinPath(folderPath))
+    If Err.Number = 0 And Not GetFSOFolder Is Nothing Then
+        On Error GoTo 0
+        Exit Function
+    End If
+    Err.Clear
+    '
+    Dim fsoFolder As Object
     Set fsoFolder = fso.GetFolder(folderPath)
     If Err.Number <> 0 Then
         Const ps As String = PATH_SEPARATOR
@@ -1912,6 +1956,7 @@ Private Sub AddFoldersTo(ByVal collTarget As Collection _
         Const maxDirLen As Long = 247 'To be updated
     #Else
         Const maxDirLen As Long = 247
+        Const nonASCII As String = "*[! -~]*"
     #End If
     Const errBadFileNameOrNumber As Long = 52
     Const currentDir As String = "."
@@ -1920,7 +1965,7 @@ Private Sub AddFoldersTo(ByVal collTarget As Collection _
     Dim fullPath As String
     Dim collFolders As Collection
     Dim collTemp As New Collection
-    Dim dirFailed As Boolean
+    Dim useFSO As Boolean
     Dim v As Variant
     Dim fixedPath As String: fixedPath = BuildPath(folderPath, vbNullString)
     '
@@ -1930,42 +1975,56 @@ Private Sub AddFoldersTo(ByVal collTarget As Collection _
         Set collFolders = collTarget 'No recusion so we add directly to target
     End If
     '
-    On Error Resume Next
-    folderName = Dir(fixedPath, fAttribute)
-    dirFailed = (Err.Number = errBadFileNameOrNumber) 'Unsupported Unicode
-    On Error GoTo 0
-    '
-    Do While LenB(folderName) > 0
-        If folderName <> currentDir And folderName <> parentDir Then
-            collTemp.Add folderName
-            If InStr(1, folderName, "?") > 0 Then 'Unsupported Unicode
-                Set collTemp = New Collection
-                dirFailed = True
-                Exit Do
+    #If Windows Then
+        useFSO = (Len(fixedPath) > maxDirLen)
+        If Not useFSO Then useFSO = (fixedPath Like nonASCII)
+    #End If
+    If Not useFSO Then
+        On Error Resume Next
+        folderName = Dir(fixedPath, fAttribute)
+        useFSO = (Err.Number = errBadFileNameOrNumber) 'Unsupported Unicode
+        On Error GoTo 0
+        '
+        Do While LenB(folderName) > 0
+            If folderName <> currentDir And folderName <> parentDir Then
+                If InStr(1, folderName, "?") > 0 Then 'Unsupported Unicode
+                    Set collTemp = New Collection
+                    useFSO = True
+                    Exit Do
+                End If
+                collTemp.Add folderName
             End If
-        End If
-        folderName = Dir
-    Loop
-    If dirFailed Or Len(fixedPath) > maxDirLen Then
-        #If Mac Then
-
-        #Else
+            folderName = Dir
+        Loop
+        For Each v In collTemp
+            fullPath = fixedPath & v
+            If IsFolder(fullPath) Then collFolders.Add fullPath
+        Next v
+    End If
+    #If Windows Then
+        If useFSO Then
             Dim fsoDir As Object
             Dim fsoFolder As Object: Set fsoFolder = GetFSOFolder(fixedPath)
-            '
             If Not fsoFolder Is Nothing Then
+                Dim exclAttr As Long
+                If (fAttribute And vbHidden) = 0 Then exclAttr = vbHidden
+                If (fAttribute And vbSystem) = 0 Then exclAttr = exclAttr Or vbSystem
                 On Error Resume Next
-                For Each fsoDir In fsoFolder.SubFolders
-                    collFolders.Add fixedPath & fsoDir.Name
-                Next fsoDir
+                If exclAttr = 0 Then
+                    For Each fsoDir In fsoFolder.SubFolders
+                        collFolders.Add fixedPath & fsoDir.Name
+                    Next fsoDir
+                Else
+                    For Each fsoDir In fsoFolder.SubFolders
+                        If (fsoDir.Attributes And exclAttr) = 0 Then
+                            collFolders.Add fixedPath & fsoDir.Name
+                        End If
+                    Next fsoDir
+                End If
                 On Error GoTo 0
             End If
-        #End If
-    End If
-    For Each v In collTemp
-        fullPath = fixedPath & v
-        If IsFolder(fullPath) Then collFolders.Add fullPath
-    Next v
+        End If
+    #End If
     If includeSubFolders Then
         Dim subFolderPath As Variant
         '
@@ -4830,14 +4889,7 @@ Public Sub ReadBytes(ByRef filePath As String, ByRef result() As Byte)
         '
         If Left$(openPath, 4) = "\\?\" Or Len(openPath) > maxFileLen _
         Or (openPath Like nonASCII) Then
-            Dim extPath As String
-            If Left$(openPath, 4) = "\\?\" Then
-                extPath = openPath
-            ElseIf Left$(openPath, 2) = "\\" Then
-                extPath = "\\?\UNC" & Mid$(openPath, 2)
-            Else
-                extPath = "\\?\" & openPath
-            End If
+            Dim extPath As String: extPath = ToExtendedWinPath(openPath)
             On Error Resume Next
             openPath = FixPathSeparators(GetFSO().GetFile(extPath).ShortPath)
             On Error GoTo 0
