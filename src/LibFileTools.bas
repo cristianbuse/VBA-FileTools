@@ -1237,21 +1237,6 @@ End Function
 '*******************************************************************************
 #If Windows Then
 Private Function IsReservedName(ByRef nameToCheck As String) As Boolean
-    Static collReservedNames As Collection
-    Dim v As Variant
-    '
-    If collReservedNames Is Nothing Then
-        Set collReservedNames = New Collection
-        For Each v In Split("com0,com1,com2,com3,com4,com5,com6,com7,com8,com9," _
-                          & "lpt0,lpt1,lpt2,lpt3,lpt4,lpt5,lpt6,lpt7,lpt8,lpt9," _
-                          & "con,nul,prn,aux", ",")
-            collReservedNames.Add Empty, v
-        Next v
-        For Each v In Array(ChrW$(&HB9), ChrW$(&HB2), ChrW$(&HB3))
-            collReservedNames.Add Empty, "com" & v
-            collReservedNames.Add Empty, "lpt" & v
-        Next v
-    End If
     Dim stem As String
     Dim dotPos As Long: dotPos = InStr(1, nameToCheck, ".")
     If dotPos > 0 Then
@@ -1259,11 +1244,21 @@ Private Function IsReservedName(ByRef nameToCheck As String) As Boolean
     Else
         stem = nameToCheck
     End If
-    If Len(stem) < 3 Or Len(stem) > 4 Then Exit Function
-    On Error Resume Next
-    collReservedNames.Item stem
-    IsReservedName = (Err.Number = 0)
-    On Error GoTo 0
+    Select Case Len(stem)
+    Case 3
+        Select Case LCase$(stem)
+        Case "con", "nul", "prn", "aux"
+            IsReservedName = True
+        End Select
+    Case 4
+        Select Case LCase$(Left$(stem, 3))
+        Case "com", "lpt"
+            Select Case AscW(Right$(stem, 1))
+            Case 48 To 57, &HB2, &HB3, &HB9 '0-9, superscript 2, 3, 1
+                IsReservedName = True
+            End Select
+        End Select
+    End Select
 End Function
 #End If
 
