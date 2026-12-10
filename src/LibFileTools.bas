@@ -2171,32 +2171,56 @@ Private Function GetDriveInfo(ByRef fullPath As String) As DRIVE_INFO
     If fsDrive Is Nothing Then Exit Function
     '
     If LenB(fsDrive.driveLetter) = 0 Then
-        Dim sn As Long: sn = fsDrive.SerialNumber
+        Dim sn As Long
+        Dim snRead As Boolean
         Dim tempDrive As Object
+        Dim tempShare As String
+        Dim tempAligned As String
+        Dim bestAligned As String
+        Dim bestDrive As Object
         Dim tempSN As Long
-        Dim isFound As Boolean
+        Dim isMatch As Boolean
         '
         On Error Resume Next 'In case Drive is not connected
         For Each tempDrive In fso.Drives
-            tempSN = tempDrive.SerialNumber
-            If tempSN = sn Then
-                Set fsDrive = tempDrive
-                isFound = True
-                Exit For
+            Err.Clear
+            tempShare = tempDrive.shareName
+            If Err.Number = 0 And LenB(tempShare) > 0 Then
+                tempAligned = AlignDriveNameIfNeeded(driveName, tempShare)
+                If IsPathInRoot(fullPath, BuildPath(tempAligned, vbNullString)) Then
+                    isMatch = AreSameUNCHosts(driveName, tempShare)
+                    If Not isMatch Then
+                        If Not snRead Then
+                            Err.Clear
+                            sn = fsDrive.SerialNumber
+                            If Err.Number <> 0 Then sn = 0
+                            snRead = True
+                        End If
+                        If sn <> 0 Then
+                            Err.Clear
+                            tempSN = tempDrive.SerialNumber
+                            isMatch = (Err.Number = 0 And tempSN = sn)
+                        End If
+                    End If
+                    If isMatch Then
+                        If Len(tempAligned) > Len(bestAligned) Then
+                            bestAligned = tempAligned
+                            Set bestDrive = tempDrive
+                        End If
+                    End If
+                End If
             End If
         Next tempDrive
         On Error GoTo 0
-        If Not isFound Then Exit Function
+        If bestDrive Is Nothing Then Exit Function
+        Set fsDrive = bestDrive
+        driveName = bestAligned
     End If
     '
     With GetDriveInfo
         .driveName = driveName
         .driveLetter = fsDrive.driveLetter
-        .fileSystem = fsDrive.fileSystem
         .shareName = fsDrive.shareName
-        If LenB(.shareName) > 0 Then
-            .driveName = AlignDriveNameIfNeeded(.driveName, .shareName)
-        End If
     End With
 End Function
 #End If
@@ -2217,6 +2241,24 @@ Private Function GetFSO() As Object
 End Function
 #End If
 
+#If Windows Then
+Private Function AreSameUNCHosts(ByRef uncA As String, ByRef uncB As String) As Boolean
+    Dim sepA As Long: sepA = InStr(3, uncA, PATH_SEPARATOR)
+    Dim sepB As Long: sepB = InStr(3, uncB, PATH_SEPARATOR)
+    If sepA < 4 Or sepB < 4 Then Exit Function
+    '
+    Dim hostA As String: hostA = Mid$(uncA, 3, sepA - 3)
+    Dim hostB As String: hostB = Mid$(uncB, 3, sepB - 3)
+    If StrComp(hostA, hostB, vbTextCompare) = 0 Then
+        AreSameUNCHosts = True
+    ElseIf InStr(1, hostA, ".") = 0 Then
+        AreSameUNCHosts = (StrComp(hostA & ".", Left$(hostB, Len(hostA) + 1), vbTextCompare) = 0)
+    ElseIf InStr(1, hostB, ".") = 0 Then
+        AreSameUNCHosts = (StrComp(hostB & ".", Left$(hostA, Len(hostB) + 1), vbTextCompare) = 0)
+    End If
+End Function
+#End If
+
 '*******************************************************************************
 'Aligns a wrong drive name with the share name
 'Example: \\emea\ to \\emea.companyName.net\
@@ -2224,14 +2266,11 @@ End Function
 #If Windows Then
 Private Function AlignDriveNameIfNeeded(ByRef driveName As String _
                                       , ByRef shareName As String) As String
-    Dim sepIndex As Long
+    Dim sepDrive As Long: sepDrive = InStr(3, driveName, PATH_SEPARATOR)
+    Dim sepShare As Long: sepShare = InStr(3, shareName, PATH_SEPARATOR)
     '
-    sepIndex = InStr(3, driveName, PATH_SEPARATOR)
-    If sepIndex > 0 Then
-        Dim newName As String: newName = Left$(driveName, sepIndex - 1)
-        sepIndex = InStr(3, shareName, PATH_SEPARATOR)
-        newName = newName & Right$(shareName, Len(shareName) - sepIndex + 1)
-        AlignDriveNameIfNeeded = newName
+    If sepDrive > 0 And sepShare > 0 Then
+        AlignDriveNameIfNeeded = Left$(driveName, sepDrive - 1) & Mid$(shareName, sepShare)
     Else
         AlignDriveNameIfNeeded = driveName
     End If
@@ -4237,15 +4276,30 @@ End Function
 Public Function ParentFolder(ByRef localPath As String) As String
     Const ps As String = PATH_SEPARATOR
     Dim fixedPath As String: fixedPath = FixPathSeparators(localPath)
+    Dim pathLen As Long:     pathLen = Len(fixedPath)
     Dim i As Long
     '
-    If Len(fixedPath) < 3 Then Exit Function
-    i = InStrRev(fixedPath, ps, Len(fixedPath) - 1)
-    If i < 2 Then Exit Function
+    If pathLen < 2 Then Exit Function
+    i = InStrRev(fixedPath, ps, pathLen - 1)
+    If i = 0 Then Exit Function
     '
-    If Mid$(fixedPath, i - 1, 1) <> ps Then
-        ParentFolder = Left$(fixedPath, i - 1)
-    End If
+    #If Mac Then
+        If i = 1 Then
+            ParentFolder = ps
+        Else
+            ParentFolder = Left$(fixedPath, i - 1)
+        End If
+    #Else
+        If Left$(fixedPath, 2) = "\\" Then
+            Dim shareSep As Long: shareSep = InStr(3, fixedPath, ps)
+            If shareSep = 0 Or i <= shareSep Then Exit Function
+            ParentFolder = Left$(fixedPath, i - 1)
+        ElseIf i = 1 Or (i = 3 And Mid$(fixedPath, 2, 1) = ":") Then
+            ParentFolder = Left$(fixedPath, i)
+        Else
+            ParentFolder = Left$(fixedPath, i - 1)
+        End If
+    #End If
 End Function
 
 '*******************************************************************************
