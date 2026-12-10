@@ -4009,28 +4009,15 @@ End Function
 'Most VBA methods consider valid any path separators with multiple characters
 '*******************************************************************************
 Public Function IsFile(ByRef filePath As String) As Boolean
+    If LenB(filePath) = 0 Then Exit Function
     #If Mac Then
-        Const maxFileLen As Long = 259 'To be updated
+        On Error Resume Next
+        IsFile = Not CBool(GetAttr(filePath) And vbDirectory)
+        On Error GoTo 0
     #Else
         Const maxFileLen As Long = 259
-    #End If
-    Const errBadFileNameOrNumber As Long = 52
-    Dim fAttr As VbFileAttribute
-    '
-    On Error Resume Next
-    fAttr = GetAttr(filePath)
-    If Err.Number = errBadFileNameOrNumber Then 'Unicode characters
-        #If Mac Then
-            
-        #Else
-            IsFile = GetFSO().FileExists(filePath)
-        #End If
-    ElseIf Err.Number = 0 Then
-        IsFile = Not CBool(fAttr And vbDirectory)
-    ElseIf Len(filePath) > maxFileLen Then
-        #If Mac Then
-
-        #Else
+        On Error Resume Next
+        If Len(filePath) > maxFileLen Then
             If Left$(filePath, 4) = "\\?\" Then
                 IsFile = GetFSO().FileExists(filePath)
             ElseIf Left$(filePath, 2) = "\\" Then
@@ -4038,9 +4025,13 @@ Public Function IsFile(ByRef filePath As String) As Boolean
             Else
                 IsFile = GetFSO().FileExists("\\?\" & filePath)
             End If
-        #End If
-    End If
-    On Error GoTo 0
+        ElseIf filePath Like "*[! -~]*" Then
+            IsFile = GetFSO().FileExists(filePath)
+        Else
+            IsFile = Not CBool(GetAttr(filePath) And vbDirectory)
+        End If
+        On Error GoTo 0
+    #End If
 End Function
 '*******************************************************************************
 'Checks if a path indicates a folder path
@@ -4048,28 +4039,15 @@ End Function
 'Most VBA methods consider valid any path separators with multiple characters
 '*******************************************************************************
 Public Function IsFolder(ByRef folderPath As String) As Boolean
+    If LenB(folderPath) = 0 Then Exit Function
     #If Mac Then
-        Const maxDirLen As Long = 247 'To be updated
+        On Error Resume Next
+        IsFolder = CBool(GetAttr(folderPath) And vbDirectory)
+        On Error GoTo 0
     #Else
         Const maxDirLen As Long = 247
-    #End If
-    Const errBadFileNameOrNumber As Long = 52
-    Dim fAttr As VbFileAttribute
-    '
-    On Error Resume Next
-    fAttr = GetAttr(folderPath)
-    If Err.Number = errBadFileNameOrNumber Then 'Unicode characters
-        #If Mac Then
-
-        #Else
-            IsFolder = GetFSO().FolderExists(folderPath)
-        #End If
-    ElseIf Err.Number = 0 Then
-        IsFolder = CBool(fAttr And vbDirectory)
-    ElseIf Len(folderPath) > maxDirLen Then
-        #If Mac Then
-
-        #Else
+        On Error Resume Next
+        If Len(folderPath) > maxDirLen Then
             If Left$(folderPath, 4) = "\\?\" Then
                 IsFolder = GetFSO().FolderExists(folderPath)
             ElseIf Left$(folderPath, 2) = "\\" Then
@@ -4077,9 +4055,13 @@ Public Function IsFolder(ByRef folderPath As String) As Boolean
             Else
                 IsFolder = GetFSO().FolderExists("\\?\" & folderPath)
             End If
-        #End If
-    End If
-    On Error GoTo 0
+        ElseIf folderPath Like "*[! -~]*" Then
+            IsFolder = GetFSO().FolderExists(folderPath)
+        Else
+            IsFolder = CBool(GetAttr(folderPath) And vbDirectory)
+        End If
+        On Error GoTo 0
+    #End If
 End Function
 
 '*******************************************************************************
@@ -4108,18 +4090,16 @@ Public Function MoveFile(ByRef sourcePath As String _
     If LenB(sourcePath) = 0 Then Exit Function
     If LenB(destinationPath) = 0 Then Exit Function
     If Not IsFile(sourcePath) Then Exit Function
+    If IsFile(destinationPath) Then Exit Function
+    If IsFolder(destinationPath) Then Exit Function
     '
-    On Error Resume Next
     #If Mac Then
+        On Error Resume Next
         Dim fAttr As VbFileAttribute: fAttr = GetAttr(sourcePath)
         If fAttr <> vbNormal Then SetAttr sourcePath, vbNormal
         Err.Clear
-    #End If
-    '
-    Name sourcePath As destinationPath
-    MoveFile = (Err.Number = 0)
-    '
-    #If Mac Then
+        Name sourcePath As destinationPath
+        MoveFile = (Err.Number = 0)
         If fAttr <> vbNormal Then 'Restore attribute
             If MoveFile Then
                 SetAttr destinationPath, fAttr
@@ -4127,8 +4107,29 @@ Public Function MoveFile(ByRef sourcePath As String _
                 SetAttr sourcePath, fAttr
             End If
         End If
+        On Error GoTo 0
+    #Else
+        Const nonASCII As String = "*[! -~]*"
+        If Not (sourcePath Like nonASCII Or destinationPath Like nonASCII) Then
+            On Error Resume Next
+            Name sourcePath As destinationPath
+            MoveFile = (Err.Number = 0)
+            On Error GoTo 0
+            If MoveFile Then Exit Function
+        End If
+        '
+        On Error Resume Next
+        GetFSO().MoveFile sourcePath, destinationPath
+        MoveFile = (Err.Number = 0)
+        On Error GoTo 0
+        If MoveFile Then Exit Function
+        '
+        'Fallback (e.g. long paths > 259 chars where FSO.MoveFile fails)
+        If CopyFile(sourcePath, destinationPath, failIfExists:=True) Then
+            MoveFile = DeleteFile(sourcePath)
+            If Not MoveFile Then DeleteFile destinationPath 'Revert if locked
+        End If
     #End If
-    On Error GoTo 0
 End Function
 
 '*******************************************************************************
