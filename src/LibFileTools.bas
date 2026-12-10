@@ -1112,7 +1112,12 @@ Public Function DeleteFolder(ByRef folderPath As String _
     If DeleteFolder Then Exit Function
     '
     #If Windows Then
-        DeleteFolder = CBool(RemoveDirectoryW(StrPtr(folderPath)))
+        Const maxDirLen As Long = 247
+        If Len(folderPath) > maxDirLen Then
+            DeleteFolder = CBool(RemoveDirectoryW(StrPtr(ToExtendedWinPath(folderPath))))
+        Else
+            DeleteFolder = CBool(RemoveDirectoryW(StrPtr(folderPath)))
+        End If
         If DeleteFolder Then Exit Function
     #End If
     '
@@ -1176,7 +1181,20 @@ Private Function DeleteBottomMostFolder(ByRef folderPath As String) As Boolean
     '
     #If Windows Then
         If Not DeleteBottomMostFolder Then
-            DeleteBottomMostFolder = CBool(RemoveDirectoryW(StrPtr(fixedPath)))
+            Const maxDirLen As Long = 247
+            Dim remPath As String
+            If Len(fixedPath) > maxDirLen Then
+                remPath = ToExtendedWinPath(fixedPath)
+            Else
+                remPath = fixedPath
+            End If
+            DeleteBottomMostFolder = CBool(RemoveDirectoryW(StrPtr(remPath)))
+            If Not DeleteBottomMostFolder Then
+                On Error Resume Next
+                GetFSO().GetFolder(ToExtendedWinPath(fixedPath)).Attributes = vbNormal
+                On Error GoTo 0
+                DeleteBottomMostFolder = CBool(RemoveDirectoryW(StrPtr(remPath)))
+            End If
         End If
     #End If
 End Function
