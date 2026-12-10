@@ -1,1 +1,14 @@
+# OS metadata
 .DS_Store
+Thumbs.db
+
+# Office lock and local test files
+~$*
+*.xlsm
+*.xlsb
+*.xlsx
+*.docm
+*.docx
+
+# Diagnostics output
+DiagnosticsOD.txt

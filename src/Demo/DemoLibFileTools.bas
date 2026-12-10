@@ -5,11 +5,7 @@ Public Sub DemoMain()
     Dim demoFolder As String
     '
     'BrowseForFolder
-    #If Mac Then
-        demoFolder = InputBox("Please input a valid folder path! Folder should not be restricted", "Folder Path")
-    #Else
-        demoFolder = BrowseForFolder(dialogTitle:="Please select a valid folder! Folder should not be restricted")
-    #End If
+    demoFolder = BrowseForFolder(dialogTitle:="Please select a valid folder! Folder should not be restricted")
     If demoFolder = vbNullString Then Exit Sub
     '
     'A bit of preparation for the demo
@@ -106,7 +102,7 @@ Public Sub DemoMain()
     '
     'CopyFolder
     If CopyFolder(BuildPath(demoFolder, "/1"), BuildPath(demoFolder, "/1.Copy")) Then
-        Debug.Print "Copied a folder and it's contents"
+        Debug.Print "Copied a folder and its contents"
     Else
         Debug.Print "Oops. Cannot copy folder"
         Exit Sub
@@ -123,7 +119,7 @@ Public Sub DemoMain()
     'DeleteFolder
     '
     If DeleteFolder(BuildPath(demoFolder, "/1.Copy"), True) Then
-        Debug.Print "Deleted folder and it's contents"
+        Debug.Print "Deleted folder and its contents"
     Else
         Debug.Print "Oops. Cannot delete folder"
     End If
@@ -133,7 +129,7 @@ Public Sub DemoMain()
     #If Mac Then
         Const wrongFileName As String = "The : and the / are forbidden"
     #Else
-        Const wrongFileName As String = "We canot have :*?""<>|\/ and we cannot end in a space or dot ."
+        Const wrongFileName As String = "We cannot have :*?""<>|\/ and we cannot end in a space or dot ."
     #End If
     Debug.Print "[" & wrongFileName & "] got fixed to [" & FixFileName(wrongFileName) & "]"
     Debug.Print
@@ -178,7 +174,7 @@ Public Sub DemoMain()
     Debug.Print
     '
     'GetLocalPath
-    'GetUNCPath
+    'GetRemotePath
     #If Mac Then
     #Else
     With BrowseForFiles(dialogTitle:="Please select a file on a mapped network drive", allowMultiFiles:=False)
@@ -191,7 +187,7 @@ Public Sub DemoMain()
     End With
     #End If
     '
-    'GetPathSeparator
+    'PATH_SEPARATOR
     Debug.Print "The path separator is: " & PATH_SEPARATOR
     Debug.Print
     '
@@ -220,7 +216,7 @@ Public Sub DemoMain()
     '
     'MoveFolder
     If MoveFolder(BuildPath(demoFolder, "/1/2/3/4"), BuildPath(demoFolder, "////M")) Then
-        Debug.Print "Moved a folder and it's contents"
+        Debug.Print "Moved a folder and its contents"
     Else
         Debug.Print "Oops. Failed to move folder"
     End If

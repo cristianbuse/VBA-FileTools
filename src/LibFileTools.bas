@@ -36,9 +36,10 @@ Attribute VB_Name = "LibFileTools"
 '' No extra library references are needed (e.g. Microsoft Scripting Runtime)
 ''
 '' Public/Exposed methods:
-''    - BrowseForFiles           (Windows only)
-''    - BrowseForFolder          (Windows only)
+''    - BrowseForFiles             (Windows only)
+''    - BrowseForFolder
 ''    - BuildPath
+''    - ClearConversionDescriptors (Mac only)
 ''    - ConvertText
 ''    - CopyFile
 ''    - CopyFolder
@@ -48,18 +49,18 @@ Attribute VB_Name = "LibFileTools"
 ''    - DeleteFolder
 ''    - FixFileName
 ''    - FixPathSeparators
-''    - GetFileOwner             (Windows only)
+''    - GetFileOwner               (Windows only)
 ''    - GetFiles
 ''    - GetFolders
-''    - GetKnownFolderCLSID      (Windows only)
-''    - GetKnownFolderPath       (Windows only)
+''    - GetKnownFolderCLSID        (Windows only)
+''    - GetKnownFolderPath         (Windows only)
 ''    - GetLocalPath
 ''    - GetMainBusinessURLs
 ''    - GetRelativePath
 ''    - GetRemotePath
-''    - GetSpecialFolderConstant (Mac only)
-''    - GetSpecialFolderDomain   (Mac only)
-''    - GetSpecialFolderPath     (Mac only)
+''    - GetSpecialFolderConstant   (Mac only)
+''    - GetSpecialFolderDomain     (Mac only)
+''    - GetSpecialFolderPath       (Mac only)
 ''    - IsFile
 ''    - IsFolder
 ''    - IsFolderEditable
@@ -2347,7 +2348,7 @@ End Function
 #End If
 
 '*******************************************************************************
-'Late-bounded file system for Windows
+'Late-bound file system for Windows
 '*******************************************************************************
 #If Windows Then
 Private Function GetFSO() As Object
@@ -5028,7 +5029,7 @@ Private Function IsNewerVersion(ByRef currVer As String _
 End Function
 
 '*******************************************************************************
-'Returns a colection of web paths for the main provider of each business account
+'Returns a collection of web paths for the main provider of each business account
 '*******************************************************************************
 Public Function GetMainBusinessURLs() As Collection
     Dim i As Long

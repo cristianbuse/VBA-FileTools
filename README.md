@@ -13,12 +13,13 @@ Just import the following code module(s) in your VBA Project:
 
 ## Usage
 
-A couple of demoes saved in the [Demo](src/Demo/DemoLibFileTools.bas) module.
+A couple of demos saved in the [Demo](src/Demo/DemoLibFileTools.bas) module.
 
 Public/Exposed methods:
- - BrowseForFiles           (Windows only)
- - BrowseForFolder          (Windows only)
+ - BrowseForFiles             (Windows only)
+ - BrowseForFolder
  - BuildPath
+ - ClearConversionDescriptors (Mac only)
  - ConvertText
  - CopyFile
  - CopyFolder
@@ -28,18 +29,18 @@ Public/Exposed methods:
  - DeleteFolder
  - FixFileName
  - FixPathSeparators
- - GetFileOwner             (Windows only)
+ - GetFileOwner               (Windows only)
  - GetFiles
  - GetFolders
- - GetKnownFolderCLSID      (Windows only)
- - GetKnownFolderPath       (Windows only)
- - GetLocalPath             (covers UNC/OneDrive/SharePoint paths)
+ - GetKnownFolderCLSID        (Windows only)
+ - GetKnownFolderPath         (Windows only)
+ - GetLocalPath               (covers UNC/OneDrive/SharePoint paths)
  - GetMainBusinessURLs
  - GetRelativePath
- - GetRemotePath            (covers UNC/OneDrive/SharePoint paths)
- - GetSpecialFolderConstant (Mac only)
- - GetSpecialFolderDomain   (Mac only)
- - GetSpecialFolderPath     (Mac only)
+ - GetRemotePath              (covers UNC/OneDrive/SharePoint paths)
+ - GetSpecialFolderConstant   (Mac only)
+ - GetSpecialFolderDomain     (Mac only)
+ - GetSpecialFolderPath       (Mac only)
  - IsFile
  - IsFolder
  - IsFolderEditable
@@ -53,7 +54,7 @@ Public/Exposed methods:
 ## Notes
 * No extra library references are needed (e.g. Microsoft Scripting Runtime)
 * Works in any host Application (Excel, Word, AutoCAD etc.)
-* Works on both Windows and Mac. On Mac, 3 of the methods are not available 
+* Works on both Windows and Mac. On Mac, 4 of the methods are not available
 * Works in both x32 and x64 application environments
 
 ## License
