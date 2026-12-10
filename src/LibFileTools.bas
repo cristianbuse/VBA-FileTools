@@ -844,18 +844,27 @@ Public Function CopyFile(ByRef sourcePath As String _
         If failIfExists Then If IsFile(destinationPath) Then Exit Function
         '
         On Error Resume Next
-        SetAttr destinationPath, vbNormal 'Too costly to do after Copy fails
-        Err.Clear 'Ignore any errors raised by 'SetAttr'
         FileCopy sourcePath, destinationPath 'Copies opened files as well
+        If Err.Number <> 0 Then
+            SetAttr destinationPath, vbNormal
+            Err.Clear
+            FileCopy sourcePath, destinationPath
+        End If
         CopyFile = (Err.Number = 0)
         On Error GoTo 0
     #Else
-        If Not failIfExists Then
+        CopyFile = CBool(CopyFileW(StrPtr(sourcePath), StrPtr(destinationPath), failIfExists))
+        If Not CopyFile And Not failIfExists Then
             On Error Resume Next
-            SetAttr destinationPath, vbNormal 'Costly to do after Copy fails
+            Const nonASCII As String = "*[! -~]*"
+            If destinationPath Like nonASCII Then
+                GetFSO().GetFile(destinationPath).Attributes = vbNormal
+            Else
+                SetAttr destinationPath, vbNormal
+            End If
             On Error GoTo 0
+            CopyFile = CBool(CopyFileW(StrPtr(sourcePath), StrPtr(destinationPath), False))
         End If
-        CopyFile = CopyFileW(StrPtr(sourcePath), StrPtr(destinationPath), failIfExists)
     #End If
 End Function
 
@@ -873,17 +882,25 @@ Public Function CopyFolder(ByRef sourcePath As String _
                          , Optional ByVal failIfExists As Boolean = False _
                          , Optional ByVal ignoreFailedChildren As Boolean = False) As Boolean
     If Not IsFolder(sourcePath) Then Exit Function
-    If Not CreateFolder(destinationPath, failIfExists) Then Exit Function
     '
     Dim fixedSrc As String: fixedSrc = BuildPath(sourcePath, vbNullString)
     Dim fixedDst As String: fixedDst = BuildPath(destinationPath, vbNullString)
+    If includeSubFolders Then
+        If IsPathInRoot(fixedDst, fixedSrc) Then Exit Function
+    ElseIf StrComp(fixedSrc, fixedDst, vbTextCompare) = 0 Then
+        Exit Function
+    End If
+    If Not CreateFolder(destinationPath, failIfExists) Then Exit Function
+    '
+    Dim srcLen As Long: srcLen = Len(fixedSrc)
+    Dim collFolders As Collection
+    Dim subFolderPath As Variant
+    Dim newFolderPath As String
     '
     If includeSubFolders Then
-        Dim subFolderPath As Variant
-        Dim newFolderPath As String
-        '
-        For Each subFolderPath In GetFolders(fixedSrc, True, True, True)
-            newFolderPath = Replace(subFolderPath, fixedSrc, fixedDst)
+        Set collFolders = GetFolders(fixedSrc, True, True, True)
+        For Each subFolderPath In collFolders
+            newFolderPath = fixedDst & Mid$(subFolderPath, srcLen + 1)
             If Not CreateFolder(newFolderPath, failIfExists) Then
                 If Not ignoreFailedChildren Then Exit Function
             End If
@@ -893,12 +910,22 @@ Public Function CopyFolder(ByRef sourcePath As String _
     Dim filePath As Variant
     Dim newFilePath As String
     '
-    For Each filePath In GetFiles(fixedSrc, includeSubFolders, True, True)
-        newFilePath = Replace(filePath, fixedSrc, fixedDst)
+    For Each filePath In GetFiles(fixedSrc, False, True, True)
+        newFilePath = fixedDst & Mid$(filePath, srcLen + 1)
         If Not CopyFile(CStr(filePath), newFilePath, failIfExists) Then
             If Not ignoreFailedChildren Then Exit Function
         End If
     Next filePath
+    If includeSubFolders Then
+        For Each subFolderPath In collFolders
+            For Each filePath In GetFiles(CStr(subFolderPath), False, True, True)
+                newFilePath = fixedDst & Mid$(filePath, srcLen + 1)
+                If Not CopyFile(CStr(filePath), newFilePath, failIfExists) Then
+                    If Not ignoreFailedChildren Then Exit Function
+                End If
+            Next filePath
+        Next subFolderPath
+    End If
     '
     CopyFolder = True
 End Function
@@ -1037,7 +1064,12 @@ Private Function DeleteBottomMostFolder(ByRef folderPath As String) As Boolean
     Dim filePath As Variant
     '
     On Error Resume Next
-    Kill fixedPath  'Try to batch delete all files (if any)
+    #If Windows Then
+        Const nonASCII As String = "*[! -~]*"
+        If Not (fixedPath Like nonASCII) Then Kill fixedPath & "*"
+    #Else
+        Kill fixedPath & "*"
+    #End If
     Err.Clear       'Kill fails if there are no files so ignore any error
     RmDir fixedPath 'Try to delete folder
     If Err.Number = 0 Then
@@ -4238,32 +4270,45 @@ Public Function MoveFolder(ByRef sourcePath As String _
     If Not IsFolder(sourcePath) Then Exit Function
     If IsFolder(destinationPath) Then Exit Function
     '
-    'The 'Name' statement can move a file across drives, but it can only rename
-    '   a directory or folder within the same drive. Try 'Name' first
-    On Error Resume Next
-    Name sourcePath As destinationPath
-    MoveFolder = (Err.Number = 0)
-    If MoveFolder Then Exit Function
-    On Error GoTo 0
+    Dim fixedSrc As String: fixedSrc = BuildPath(sourcePath, vbNullString)
+    Dim fixedDst As String: fixedDst = BuildPath(destinationPath, vbNullString)
+    If IsPathInRoot(fixedDst, fixedSrc) Then Exit Function
     '
-    'Try FSO if available
-    #If Windows Then
+    fixedSrc = Left$(fixedSrc, Len(fixedSrc) - 1)
+    fixedDst = Left$(fixedDst, Len(fixedDst) - 1)
+    If LenB(fixedSrc) = 0 Or Right$(fixedSrc, 1) = ":" Then Exit Function
+    If LenB(fixedDst) = 0 Or Right$(fixedDst, 1) = ":" Then Exit Function
+    '
+    #If Mac Then
         On Error Resume Next
-        GetFSO().MoveFolder sourcePath, destinationPath
-        If Err.Number = 0 Then
-            MoveFolder = True
-            Exit Function
-        End If
+        Name fixedSrc As fixedDst
+        MoveFolder = (Err.Number = 0)
         On Error GoTo 0
+        If MoveFolder Then Exit Function
+    #Else
+        Const nonASCII As String = "*[! -~]*"
+        If Not (fixedSrc Like nonASCII Or fixedDst Like nonASCII) Then
+            On Error Resume Next
+            Name fixedSrc As fixedDst
+            MoveFolder = (Err.Number = 0)
+            On Error GoTo 0
+            If MoveFolder Then Exit Function
+        End If
+        '
+        On Error Resume Next
+        GetFSO().MoveFolder fixedSrc, fixedDst
+        MoveFolder = (Err.Number = 0)
+        On Error GoTo 0
+        If MoveFolder Then Exit Function
     #End If
     '
     'If all else failed, first make a copy and then delete the source
-    If Not CopyFolder(sourcePath, destinationPath, True) Then 'Revert
-        DeleteFolder destinationPath, True
+    If Not CopyFolder(fixedSrc, fixedDst, True) Then 'Revert
+        DeleteFolder fixedDst, True
         Exit Function
-    ElseIf Not DeleteFolder(sourcePath, True) Then 'Files might be open. Revert
-        CopyFolder destinationPath, sourcePath, ignoreFailedChildren:=True
-        DeleteFolder destinationPath, True
+    ElseIf Not DeleteFolder(fixedSrc, True) Then 'Files might be open. Revert
+        CopyFolder fixedDst, fixedSrc, ignoreFailedChildren:=True
+        DeleteFolder fixedDst, True
         Exit Function
     End If
     '
