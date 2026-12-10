@@ -1,19 +1,22 @@
 Attribute VB_Name = "DemoLibFileTools"
 '''=============================================================================
-''' VBA FileTools - Usage Demos
+''' VBA FileTools - Host-Independent Usage Demos
 ''' ---------------------------------------------
 ''' https://github.com/cristianbuse/VBA-FileTools
 ''' ---------------------------------------------
+''' Works in any VBA host (Excel, Word, Access, PowerPoint, Outlook, AutoCAD,
+''' CorelDRAW, SolidWorks, etc.) on any user's Windows or Mac computer.
+'''
 ''' Open the Immediate Window (Ctrl+G on Windows / Cmd+Ctrl+G on Mac) and run:
 '''   - RunAllDemos               : Runs every non-interactive demo in one go
 '''   - Demo_PathFormatting       : BuildPath, FixPathSeparators, ParentFolder,
 '''                                 GetRelativePath, FixFileName, DecodeURL
 '''   - Demo_FileAndFolderOps     : Create/Copy/Move/Delete files & folders,
 '''                                 GetFiles, GetFolders, IsFile/IsFolder, etc.
-'''   - Demo_OneDriveAndRemote    : GetLocalPath, GetRemotePath,
-'''                                 GetMainBusinessURLs (OneDrive/SharePoint/UNC)
 '''   - Demo_SystemFolders        : GetKnownFolderPath (Win) /
 '''                                 GetSpecialFolderPath (Mac)
+'''   - Demo_OneDriveAndRemote    : GetLocalPath, GetRemotePath,
+'''                                 GetMainBusinessURLs (OneDrive/SharePoint/UNC)
 '''   - Demo_TextAndBytes         : ConvertText (UTF-8 <-> UTF-16) and ReadBytes
 '''   - Demo_InteractiveDialogs   : BrowseForFolder and BrowseForFiles (UI)
 '''=============================================================================
@@ -54,23 +57,23 @@ Public Sub Demo_PathFormatting()
     'BuildPath & FixPathSeparators
     #If Mac Then
         Debug.Print "BuildPath:"
-        Debug.Print "  -> " & BuildPath("/Users/Alex/Projects", "2026/Q4", "Budget.xlsx")
+        Debug.Print "  -> " & BuildPath("/Users/SampleUser/Projects", "2026/Q4", "Budget.xlsx")
         Debug.Print "FixPathSeparators (mixed slashes, '.', and '..'):"
-        Debug.Print "  -> " & FixPathSeparators("//Users\\Alex/Projects/./Drafts/../Budget.xlsx")
+        Debug.Print "  -> " & FixPathSeparators("//Users\\SampleUser/Projects/./Drafts/../Budget.xlsx")
         Debug.Print "ParentFolder:"
-        Debug.Print "  -> " & ParentFolder("/Users/Alex/Projects/Budget.xlsx")
-        Debug.Print "GetRelativePath:"
-        Debug.Print "  -> " & GetRelativePath("/Users/Alex/Projects/Data/input.csv", "/Users/Alex/Projects/Reports/")
+        Debug.Print "  -> " & ParentFolder("/Users/SampleUser/Projects/Budget.xlsx")
+        Debug.Print "GetRelativePath (between sibling folders):"
+        Debug.Print "  -> " & GetRelativePath("/Users/SampleUser/Projects/Data/input.csv", "/Users/SampleUser/Projects/Reports/")
     #Else
         Debug.Print "BuildPath:"
-        Debug.Print "  -> " & BuildPath("C:\Users\Alex\Projects", "2026/Q4", "Budget.xlsx")
+        Debug.Print "  -> " & BuildPath("C:\Projects", "2026/Q4", "Budget.xlsx")
         Debug.Print "FixPathSeparators (mixed slashes, '.', and '..'):"
-        Debug.Print "  -> " & FixPathSeparators("C://\Users/\Alex/Projects/./Drafts/../Budget.xlsx")
+        Debug.Print "  -> " & FixPathSeparators("C://\Projects/\2026/./Drafts/../Budget.xlsx")
         Debug.Print "FixPathSeparators (file:// URI and UNC path):"
-        Debug.Print "  -> " & FixPathSeparators("file:///C:/Users/Alex/Report.pdf")
+        Debug.Print "  -> " & FixPathSeparators("file:///C:/Projects/Report.pdf")
         Debug.Print "  -> " & FixPathSeparators("\\\\TeamServer\\Shared///Dept\\Summary.xlsx")
         Debug.Print "ParentFolder:"
-        Debug.Print "  -> " & ParentFolder("C:\Users\Alex\Projects\Budget.xlsx")
+        Debug.Print "  -> " & ParentFolder("C:\Projects\2026\Budget.xlsx")
         Debug.Print "GetRelativePath (between sibling folders):"
         Debug.Print "  -> " & GetRelativePath("C:\Projects\Data\input.csv", "C:\Projects\Reports\")
     #End If
@@ -91,7 +94,7 @@ Public Sub Demo_PathFormatting()
     #End If
     Debug.Print
     '
-    'DecodeURL (useful for Word's ActiveDocument.Path or browser-copied SharePoint URLs)
+    'DecodeURL (useful for encoded file/SharePoint URLs)
     Const encodedURL As String = "https://contoso.sharepoint.com/sites/Finance/Shared%20Documents/Caf%C3%A9%20%26%202026%20Plan.xlsx"
     Debug.Print "DecodeURL:"
     Debug.Print "  Encoded : " & encodedURL
@@ -124,21 +127,23 @@ Public Sub Demo_FileAndFolderOps()
     '
     'Create a sample text file and demonstrate CopyFile / MoveFile / IsFile / GetFileOwner
     Dim originalFile As String: originalFile = BuildPath(reportsDir, "Q1_Notes.txt")
-    Dim copiedFile As String:   copiedFile = BuildPath(unicodeDir, "Q1_Notes_Copy.txt")
+    Dim readOnlyCopy As String: readOnlyCopy = BuildPath(reportsDir, "Q1_Notes_ReadOnly.txt")
+    Dim unicodeCopy As String:  unicodeCopy = BuildPath(unicodeDir, "Q1_Notes_Unicode.txt")
     Dim archivedFile As String: archivedFile = BuildPath(archiveDir, "Q1_Notes_Archived.txt")
     '
-    WriteSampleTextFile originalFile, "Sample report generated at " & Format$(Now(), "yyyy-mm-dd hh:nn:ss")
+    WriteSampleText originalFile, "Sample report generated at " & Format$(Now(), "yyyy-mm-dd hh:nn:ss")
     Debug.Print "Working with files..."
     Debug.Print "  IsFile(Q1_Notes.txt)  : " & IsFile(originalFile)
     #If Windows Then
         Debug.Print "  GetFileOwner          : " & GetFileOwner(originalFile)
     #End If
-    Debug.Print "  CopyFile to Unicode   : " & CopyFile(originalFile, copiedFile)
+    Debug.Print "  CopyFile to Unicode   : " & CopyFile(originalFile, unicodeCopy)
     '
     'Demonstrate overwriting a ReadOnly file when failIfExists:=False
-    SetAttr copiedFile, vbReadOnly
-    Debug.Print "  CopyFile (failIfExists:=True on existing)  : " & CopyFile(originalFile, copiedFile, failIfExists:=True)
-    Debug.Print "  CopyFile (failIfExists:=False on ReadOnly) : " & CopyFile(originalFile, copiedFile, failIfExists:=False)
+    CopyFile originalFile, readOnlyCopy
+    SetReadOnlyAttr readOnlyCopy
+    Debug.Print "  CopyFile (failIfExists:=True on existing)  : " & CopyFile(originalFile, readOnlyCopy, failIfExists:=True)
+    Debug.Print "  CopyFile (failIfExists:=False on ReadOnly) : " & CopyFile(originalFile, readOnlyCopy, failIfExists:=False)
     Debug.Print "  MoveFile to Archive   : " & MoveFile(originalFile, archivedFile)
     Debug.Print
     '
@@ -164,7 +169,7 @@ Public Sub Demo_FileAndFolderOps()
     '
     'Clean up with DeleteFile and DeleteFolder
     Debug.Print "Cleaning up temporary demo workspace..."
-    Debug.Print "  DeleteFile(Copy)      : " & DeleteFile(copiedFile)
+    Debug.Print "  DeleteFile(Unicode)   : " & DeleteFile(unicodeCopy)
     Debug.Print "  DeleteFolder(All)     : " & DeleteFolder(demoRoot, deleteContents:=True)
     Debug.Print "  Workspace exists now? : " & IsFolder(demoRoot)
     Debug.Print
@@ -193,13 +198,14 @@ End Sub
 
 '*******************************************************************************
 '4. OneDrive / SharePoint / UNC Local <-> Remote Path Conversion
+'   Automatically adapts to whichever cloud or network mounts exist on this PC/Mac
 '*******************************************************************************
 Public Sub Demo_OneDriveAndRemote()
     PrintHeader "4. OneDrive, SharePoint & UNC Path Conversion"
     '
+    '1. OneDrive for Business (via GetMainBusinessURLs)
     Dim urls As Collection: Set urls = GetMainBusinessURLs()
-    Debug.Print "Synced OneDrive for Business account(s) detected: " & urls.Count
-    '
+    Debug.Print "Synced OneDrive for Business account(s): " & urls.Count
     If urls.Count > 0 Then
         Dim mainURL As String:   mainURL = CStr(urls(1))
         Dim localRoot As String: localRoot = GetLocalPath(mainURL)
@@ -208,26 +214,41 @@ Public Sub Demo_OneDriveAndRemote()
         '
         Debug.Print "  Main Web Root   : " & mainURL
         Debug.Print "  Main Local Root : " & localRoot
-        Debug.Print "  Sample URL (decoded -> local):"
-        Debug.Print "    Web   : " & sampleWeb
-        Debug.Print "    Local : " & sampleLoc
-        Debug.Print "    Back  : " & GetRemotePath(sampleLoc)
-    Else
-        Debug.Print "  (No Business OneDrive accounts synced on this machine)"
+        Debug.Print "  Virtual path round-trip (file does not need to exist):"
+        Debug.Print "    Encoded URL   : " & sampleWeb
+        Debug.Print "    Local Path    : " & sampleLoc
+        Debug.Print "    Remote Path   : " & GetRemotePath(sampleLoc)
     End If
     Debug.Print
     '
-    'Check the host document/workbook path if running inside Excel or Word
-    Dim hostPath As String: hostPath = GetHostDocumentPath()
-    If LenB(hostPath) > 0 Then
-        Debug.Print "Current host file/folder:"
-        Debug.Print "  Raw Path    : " & hostPath
-        Debug.Print "  Local Path  : " & GetLocalPath(DecodeURL(hostPath), returnInputOnFail:=True)
-        Debug.Print "  Remote Path : " & GetRemotePath(GetLocalPath(DecodeURL(hostPath), returnInputOnFail:=True), returnInputOnFail:=False)
-        Debug.Print
+    '2. Personal OneDrive (if synced on this machine)
+    Dim personalDir As String: personalDir = DetectPersonalOneDriveDir()
+    If LenB(personalDir) > 0 Then
+        Dim personalWeb As String: personalWeb = GetRemotePath(personalDir)
+        If LenB(personalWeb) > 0 Then
+            Debug.Print "Synced Personal OneDrive detected:"
+            Debug.Print "  Local Root      : " & personalDir
+            Debug.Print "  Web Root        : " & personalWeb
+            Debug.Print "  Back to Local   : " & GetLocalPath(personalWeb)
+            Debug.Print
+        End If
     End If
     '
-    'Demonstrate safe fallback with returnInputOnFail:=True
+    '3. Mapped Network Drive <-> UNC Path (Windows, if any mapped drive exists)
+    #If Windows Then
+        Dim mappedDrive As String: mappedDrive = DetectMappedNetworkDrive()
+        If LenB(mappedDrive) > 0 Then
+            Dim mappedFile As String: mappedFile = BuildPath(mappedDrive, "SampleFolder\Report.xlsx")
+            Dim uncFile As String:    uncFile = GetRemotePath(mappedFile)
+            Debug.Print "Mapped Network Drive detected (" & mappedDrive & "):"
+            Debug.Print "  Mapped Path     : " & mappedFile
+            Debug.Print "  UNC Path        : " & uncFile
+            Debug.Print "  Back to Mapped  : " & GetLocalPath(uncFile)
+            Debug.Print
+        End If
+    #End If
+    '
+    '4. Safe fallback with returnInputOnFail:=True
     Const externalURL As String = "https://unmapped.example.com/shared/Report.xlsx"
     Debug.Print "Unmapped path fallback:"
     Debug.Print "  Strict (default)          : [" & GetLocalPath(externalURL) & "]"
@@ -251,18 +272,13 @@ Public Sub Demo_TextAndBytes()
     Debug.Print "Encoded UTF-8   : " & LenB(utf8BytesAsStr) & " bytes"
     '
     'Write raw UTF-8 bytes to a temporary file, read back with ReadBytes, and decode
-    Dim tempFile As String: tempFile = BuildPath(GetDemoTempDir(), "VBA_FileTools_UTF8_Demo.txt")
-    Dim fn As Long: fn = FreeFile()
+    Dim tempFile As String: tempFile = BuildPath(GetDemoTempDir(), "VBA_FileTools_UTF8_Demo.bin")
     Dim outBytes() As Byte: outBytes = utf8BytesAsStr
-    '
-    DeleteFile tempFile
-    Open tempFile For Binary Access Write As #fn
-    Put #fn, 1, outBytes
-    Close #fn
+    WriteSampleBytes tempFile, outBytes
     '
     Dim inBytes() As Byte
     ReadBytes tempFile, inBytes
-    Dim rawReadStr As String: rawReadStr = inBytes
+    Dim rawReadStr As String:  rawReadStr = inBytes
     Dim decodedText As String: decodedText = ConvertText(rawReadStr, toCode:=codeUTF16LE, fromCode:=codeUTF8)
     '
     Debug.Print "ReadBytes count : " & (UBound(inBytes) - LBound(inBytes) + 1) & " bytes"
@@ -277,6 +293,7 @@ End Sub
 
 '*******************************************************************************
 '6. Interactive File & Folder Picker Dialogs (Run Manually)
+'   Works in Office hosts (FileDialog) as well as non-Office hosts (Win32/Shell/MacScript)
 '*******************************************************************************
 Public Sub Demo_InteractiveDialogs()
     PrintHeader "6. Interactive Dialogs (BrowseForFolder & BrowseForFiles)"
@@ -312,7 +329,7 @@ Public Sub Demo_InteractiveDialogs()
 End Sub
 
 '===============================================================================
-' Private Demo Helpers
+' Host-Independent & Unicode-Safe Private Helpers
 '===============================================================================
 Private Sub PrintHeader(ByRef title As String)
     Debug.Print String$(76, "-")
@@ -322,26 +339,100 @@ End Sub
 
 Private Function GetDemoTempDir() As String
     #If Mac Then
-        GetDemoTempDir = "/tmp"
+        On Error Resume Next
+        GetDemoTempDir = GetSpecialFolderPath(sfc_TemporaryItems, sfd_User _
+                                            , forceNonSandboxedPath:=False _
+                                            , createIfMissing:=True)
+        On Error GoTo 0
+        If LenB(GetDemoTempDir) = 0 Then GetDemoTempDir = Environ$("TMPDIR")
+        If LenB(GetDemoTempDir) = 0 Then GetDemoTempDir = "/tmp"
     #Else
-        GetDemoTempDir = Environ$("TEMP")
-        If LenB(GetDemoTempDir) = 0 Then GetDemoTempDir = Environ$("TMP")
+        Const temporaryFolder As Long = 2
+        On Error Resume Next
+        With CreateObject("Scripting.FileSystemObject").GetSpecialFolder(temporaryFolder)
+            GetDemoTempDir = .ShortPath
+            If LenB(GetDemoTempDir) = 0 Then GetDemoTempDir = .Path
+        End With
+        On Error GoTo 0
+        If LenB(GetDemoTempDir) = 0 Then
+            GetDemoTempDir = BuildPath(GetKnownFolderPath(kfID_LocalAppData), "Temp")
+        End If
     #End If
 End Function
 
-Private Sub WriteSampleTextFile(ByRef filePath As String, ByRef textContent As String)
+Private Sub WriteSampleText(ByRef filePath As String, ByRef textContent As String)
+    Dim utf8 As String: utf8 = ConvertText(textContent & vbNewLine, toCode:=codeUTF8, fromCode:=codeUTF16LE)
+    Dim b() As Byte:    b = utf8
+    WriteSampleBytes filePath, b
+End Sub
+
+Private Sub WriteSampleBytes(ByRef filePath As String, ByRef data() As Byte)
+    DeleteFile filePath
+    #If Windows Then
+        If filePath Like "*[! -~]*" Then
+            On Error Resume Next
+            Dim stm As Object: Set stm = CreateObject("ADODB.Stream")
+            If Not stm Is Nothing Then
+                stm.Type = 1 'adTypeBinary
+                stm.Open
+                stm.Write data
+                stm.SaveToFile filePath, 2 'adSaveCreateOverWrite
+                stm.Close
+                If Err.Number = 0 Then
+                    On Error GoTo 0
+                    Exit Sub
+                End If
+            End If
+            On Error GoTo 0
+        End If
+    #End If
     Dim fn As Long: fn = FreeFile()
-    Open filePath For Output Access Write As #fn
-    Print #fn, textContent
+    Open filePath For Binary Access Write As #fn
+    Put #fn, 1, data
     Close #fn
 End Sub
 
-Private Function GetHostDocumentPath() As String
+Private Sub SetReadOnlyAttr(ByRef filePath As String)
     On Error Resume Next
-    Dim app As Object: Set app = Application
-    If Not app Is Nothing Then
-        GetHostDocumentPath = app.ThisWorkbook.FullName
-        If LenB(GetHostDocumentPath) = 0 Then GetHostDocumentPath = app.ThisDocument.FullName
-    End If
+    #If Windows Then
+        If filePath Like "*[! -~]*" Then
+            CreateObject("Scripting.FileSystemObject").GetFile(filePath).Attributes = vbReadOnly
+            On Error GoTo 0
+            Exit Sub
+        End If
+    #End If
+    SetAttr filePath, vbReadOnly
+    On Error GoTo 0
+End Sub
+
+Private Function DetectPersonalOneDriveDir() As String
+    Dim candidate As String
+    #If Mac Then
+        candidate = "/Users/" & Environ$("USER") & "/Library/CloudStorage/OneDrive-Personal"
+        If Not IsFolder(candidate) Then candidate = "/Users/" & Environ$("USER") & "/OneDrive"
+    #Else
+        candidate = Environ$("OneDriveConsumer")
+        If LenB(candidate) = 0 Then
+            On Error Resume Next
+            candidate = BuildPath(GetKnownFolderPath(kfID_Profile), "OneDrive")
+            On Error GoTo 0
+        End If
+    #End If
+    If IsFolder(candidate) Then DetectPersonalOneDriveDir = candidate
+End Function
+
+#If Windows Then
+Private Function DetectMappedNetworkDrive() As String
+    On Error Resume Next
+    Dim drv As Object
+    For Each drv In CreateObject("Scripting.FileSystemObject").Drives
+        If drv.DriveType = 3 Then 'Remote/Network drive
+            If LenB(drv.DriveLetter) > 0 Then
+                DetectMappedNetworkDrive = drv.DriveLetter & ":"
+                Exit For
+            End If
+        End If
+    Next drv
     On Error GoTo 0
 End Function
+#End If
