@@ -2664,13 +2664,9 @@ Private Sub ReadODProviders(ByVal rebuildCache As Boolean)
         Next v
         If Not rebuildCache And Not collOptionalFiles Is Nothing Then
             For Each v In collOptionalFiles
-                Err.Clear
                 If IsFile(CStr(v)) Then
-                    If FileDateTime(v) > m_providers.lastCacheUpdate _
-                    Or Err.Number <> 0 Then
-                        rebuildCache = True
-                        Exit For
-                    End If
+                    rebuildCache = True
+                    Exit For
                 End If
             Next v
         End If
@@ -2773,7 +2769,7 @@ Private Sub ReadODProviders(ByVal rebuildCache As Boolean)
                     AddBusinessProviders accountsInfo.arr(i)
                     fileName = Dir(Replace(.clientPath, ".ini", "_*.ini"))
                     Do While LenB(fileName) > 0
-                        collTrackedFiles.Add .folderPath & "/" & fileName
+                        collTrackedFiles.Add .folderPath & PATH_SEPARATOR & fileName
                         fileName = Dir
                     Loop
                 End If
@@ -2922,7 +2918,7 @@ Private Sub ReadODAccountsInfo(ByRef accountsInfo As ONEDRIVE_ACCOUNTS_INFO)
             .accountName = Mid$(folderPath, InStrRev(folderPath, ps) + 1)
             .isPersonal = (.accountName = "Personal")
             If Not .isPersonal Then
-                .accountIndex = CLng(Right$(.accountName, 1))
+                .accountIndex = CLng(Mid$(.accountName, 9))
             End If
             .globalPath = .folderPath & ps & "global.ini"
             .cID = GetTagValue(GetIniText(.globalPath), "cid = ")
@@ -2985,7 +2981,9 @@ Private Function GetODAccountDirs() As Collection
     For Each settingsPath In collSettings
         folderName = Dir(settingsPath, vbDirectory)
         Do While LenB(folderName) > 0
-            If folderName Like "Business#" Or folderName = "Personal" Then
+            If folderName = "Personal" _
+            Or (folderName Like "Business#*" And Len(folderName) <= 16 _
+                And Not Mid$(folderName, 9) Like "*[!0-9]*") Then
                 folderPath = settingsPath & folderName
                 If IsFolder(CStr(folderPath)) Then collFolders.Add folderPath
             End If
@@ -3037,7 +3035,7 @@ Private Sub AddBusinessProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
     Dim tempURL As String
     Dim cSignature As String
     Dim oDirs As DirsInfo
-    Dim cParents As Collection
+    Dim dirsRead As Boolean
     Dim cPending As New Collection
     Dim canAdd As Boolean
     Dim collTags As New Collection
@@ -3046,6 +3044,9 @@ Private Sub AddBusinessProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
     Dim tempColl As Collection
     Dim collSortedLines As New Collection
     Dim i As Long, j As Long
+    Dim sKey As String
+    Dim valKey As Long
+    Dim maxKey As Long
     Dim targetCount As Long
     Dim tempNamespace As String
     Dim collUrlNamespace As Collection
@@ -3063,18 +3064,29 @@ Private Sub AddBusinessProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
             Case arrTags(0), arrTags(1), arrTags(2)
                 i = i + 3
                 j = InStr(i, lineText, " ", vbBinaryCompare)
-                collTags(vTag).Add lineText, Mid$(lineText, i, j - i)
+                If j > i Then
+                    sKey = Mid$(lineText, i, j - i)
+                    If Not sKey Like "*[!0-9]*" And Len(sKey) <= 9 Then
+                        valKey = CLng(sKey)
+                        If valKey > maxKey Then maxKey = valKey
+                        On Error Resume Next
+                        collTags(vTag).Add lineText, CStr(valKey)
+                        On Error GoTo 0
+                    End If
+                End If
             End Select
         End If
     Next lineText
     On Error Resume Next
     For Each tempColl In collTags
-        i = 0
-        targetCount = collSortedLines.Count + tempColl.Count
-        Do
-            collSortedLines.Add tempColl(CStr(i))
-            i = i + 1
-        Loop Until collSortedLines.Count = targetCount
+        If tempColl.Count > 0 Then
+            i = 0
+            targetCount = collSortedLines.Count + tempColl.Count
+            Do While collSortedLines.Count < targetCount And i <= maxKey
+                collSortedLines.Add tempColl(CStr(i))
+                i = i + 1
+            Loop
+        End If
     Next tempColl
     On Error GoTo 0
     For Each lineText In collSortedLines
@@ -3083,7 +3095,6 @@ Private Sub AddBusinessProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
         Case "libraryScope"
             tempMount = parts(14)
             syncID = parts(16)
-            canAdd = (LenB(tempMount) > 0)
             If parts(2) = "0" Then
                 mainMount = tempMount
                 mainSyncID = syncID
@@ -3098,35 +3109,40 @@ Private Sub AddBusinessProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
                         If collUrlNamespace Is Nothing Then
                             Set collUrlNamespace = ReadNamespaces(aInfo)
                         End If
+                        On Error Resume Next
                         tempURL = collUrlNamespace("{" & parts(12) & "}{" & parts(10) _
                                                  & "}{" & parts(11) & "}")
+                        On Error GoTo 0
                     End If
                 End If
             End If
+            canAdd = (LenB(tempMount) > 0 And LenB(tempURL) > 0)
+            On Error Resume Next
             cPending.Add tempURL, parts(2)
+            On Error GoTo 0
         Case "libraryFolder"
-            If oDirs.dirCount = 0 Then ReadODDirs aInfo, oDirs
+            If Not dirsRead Then
+                ReadODDirs aInfo, oDirs
+                dirsRead = True
+            End If
             tempMount = parts(6)
+            tempURL = vbNullString
+            On Error Resume Next
             tempURL = cPending(parts(3))
+            On Error GoTo 0
             syncID = parts(9)
             Dim tempID As String:     tempID = parts(4)
-            Dim tempFolder As String: tempFolder = vbNullString
+            Dim tempFolder As String
             If aInfo.hasDatFile Then tempID = Split(tempID, "+")(0)
-            On Error Resume Next
-            Do
-                i = oDirs.idToIndex(tempID)
-                If Err.Number <> 0 Then Exit Do
-                With oDirs.arrDirs(i)
-                    tempFolder = .dirName & "/" & tempFolder
-                    tempID = .parentID
-                End With
-            Loop
-            On Error GoTo 0
-            canAdd = (LenB(tempFolder) > 0)
+            tempFolder = Replace(GetODDirPath(oDirs, tempID), PATH_SEPARATOR, "/")
+            canAdd = (LenB(tempMount) > 0 And LenB(tempURL) > 0 And LenB(tempFolder) > 0)
             tempURL = tempURL & tempFolder
         Case "AddedScope"
             If LenB(mainMount) = 0 Then Err.Raise vbErrInvalidFormatInResourceFile
-            If oDirs.dirCount = 0 Then ReadODDirs aInfo, oDirs
+            If Not dirsRead Then
+                ReadODDirs aInfo, oDirs
+                dirsRead = True
+            End If
             tempID = parts(3)
             If aInfo.hasDatFile Then tempID = Split(tempID, "+")(0)
             tempFolder = GetODDirPath(oDirs, tempID)
@@ -3150,13 +3166,15 @@ Private Sub AddBusinessProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
                         If collUrlNamespace Is Nothing Then
                             Set collUrlNamespace = ReadNamespaces(aInfo)
                         End If
+                        On Error Resume Next
                         tempNamespace = collUrlNamespace("{" & parts(9) & "}{" & parts(7) _
-                                                 & "}{" & parts(8) & "}")
+                                                       & "}{" & parts(8) & "}")
+                        On Error GoTo 0
                     End If
                 End If
             End If
             tempURL = tempNamespace & tempURL
-            canAdd = True
+            canAdd = (LenB(tempFolder) > 0 And LenB(tempNamespace) > 0)
         Case Else
             Exit For
         End Select
@@ -3279,7 +3297,7 @@ Private Function ReadNamespaces(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO) As Collect
     Dim k As String
     '
     Do While LenB(fileName) > 0
-        collFiles.Add aInfo.folderPath & "/" & fileName
+        collFiles.Add aInfo.folderPath & PATH_SEPARATOR & fileName
         fileName = Dir
     Loop
     '
@@ -3328,10 +3346,12 @@ Private Sub AddPersonalProviders(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO)
         syncID = libParts(9)
     Else
         libText = GetTagValue(iniText, "libraryScope = ")
+        If LenB(libText) = 0 Then Exit Sub
         libParts = SplitIniLine(libText)
         mainMount = libParts(12)
         syncID = libParts(7)
     End If
+    If LenB(mainMount) = 0 Then Exit Sub
     '
     With m_providers.arr(AddProvider())
         .webPath = mainURL & aInfo.cID & "/"
@@ -3388,6 +3408,7 @@ Private Function AddPersonalScopes(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO _
     Dim ownerCID As String
     Dim remotePath As String
     Dim tempID As String
+    Dim i As Long
     '
     For Each lineText In Split(iniText, vbNewLine)
         If Left$(lineText, Len(scopeTag)) = scopeTag Then
@@ -3401,7 +3422,13 @@ Private Function AddPersonalScopes(ByRef aInfo As ONEDRIVE_ACCOUNT_INFO _
                 If aInfo.hasDatFile Then tempID = Split(tempID, "+")(0)
                 dirPath = GetODDirPath(oDirs, tempID)
                 If LenB(dirPath) > 0 Then
-                    ownerCID = LCase$(Mid$(parts(5), InStrRev(parts(5), "/") + 1))
+                    ownerCID = parts(5)
+                    If Right$(ownerCID, 1) = "/" Then
+                        ownerCID = Left$(ownerCID, Len(ownerCID) - 1)
+                    End If
+                    ownerCID = LCase$(Mid$(ownerCID, InStrRev(ownerCID, "/") + 1))
+                    i = InStr(1, ownerCID, "!")
+                    If i > 0 Then ownerCID = Left$(ownerCID, i - 1)
                     remotePath = Trim$(parts(11))
                     If LenB(remotePath) > 0 Then remotePath = remotePath & "/"
                     With m_providers.arr(AddProvider())
