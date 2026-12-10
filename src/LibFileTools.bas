@@ -497,14 +497,16 @@ Public Function BrowseForFiles(Optional ByRef initialPath As String _
     Const dialogTypeFilePicker As Long = 3
     Const actionButton As Long = -1
     Dim filePicker As Object
-    Dim app As Object: Set app = Application 'Late-binded for compatibility
+    Dim app As Object
     '
     On Error Resume Next
-    Set filePicker = app.FileDialog(dialogTypeFilePicker)
+    Set app = Application 'Late-bound for compatibility
+    If Not app Is Nothing Then Set filePicker = app.FileDialog(dialogTypeFilePicker)
     On Error GoTo 0
     '
     If filePicker Is Nothing Then
     #If Mac Then
+        Set BrowseForFiles = New Collection
         'Not implemented
         'Seems achievable via script:
         '   - https://stackoverflow.com/a/15546518/8488913
@@ -517,7 +519,7 @@ Public Function BrowseForFiles(Optional ByRef initialPath As String _
     End If
     '
     With filePicker
-        If LenB(dialogTitle) > 0 Then .Title = dialogTitle
+        If LenB(dialogTitle) > 0 Then .Title = dialogTitle Else .Title = vbNullString
         If LenB(initialPath) > 0 Then .InitialFileName = initialPath
         .allowMultiSelect = allowMultiFiles
         .filters.Clear
@@ -616,25 +618,23 @@ Private Function BrowseFilesAPI(ByRef initialPath As String _
                 resultPaths.Add temp
             End If
         ElseIf CommDlgExtendedError() = FNERR_BUFFERTOOSMALL Then
-            Dim b() As Byte: b = LeftB$(buffFiles, 4)
+            Dim b() As Byte: b = LeftB$(buffFiles, 2)
             '
-            If b(3) And &H80 Then
-                mustRetry = (MsgBox("Try selecting fewer files" _
-                                  , vbExclamation + vbRetryCancel _
-                                  , "Insufficient memory") = vbRetry)
-            Else
-                With ofName
-                    .nMaxFile = b(3)
-                    For i = 2 To 0 Step -1
-                        .nMaxFile = .nMaxFile * &H100& + b(i)
-                    Next i
+            With ofName
+                .nMaxFile = b(1) * &H100& + b(0)
+                If .nMaxFile <= Len(buffFiles) Then
+                    mustRetry = (MsgBox("Try selecting fewer files" _
+                                      , vbExclamation + vbRetryCancel _
+                                      , "Insufficient memory") = vbRetry)
+                Else
                     buffFiles = Space$(.nMaxFile)
+                    Mid$(buffFiles, 1, 1) = vbNullChar
                     .lpstrFile = StrPtr(buffFiles)
-                End With
-                MsgBox "Did not expect so many files. Please select again!" _
-                     , vbInformation, "Repeat selection"
-                mustRetry = True
-            End If
+                    MsgBox "Did not expect so many files. Please select again!" _
+                         , vbInformation, "Repeat selection"
+                    mustRetry = True
+                End If
+            End With
         End If
     Loop Until Not mustRetry
     Set BrowseFilesAPI = resultPaths
@@ -647,39 +647,74 @@ End Function
 Public Function BrowseForFolder(Optional ByRef initialPath As String _
                               , Optional ByRef dialogTitle As String) As String
 #If Mac Then
-    'If user has not accesss [initialPath] previously, will be prompted by
-    'Mac OS to Grant permission to directory
-    If LenB(initialPath) > 0 Then
-        If Not Right(initialPath, 1) = PATH_SEPARATOR Then
-            initialPath = initialPath & PATH_SEPARATOR
-        End If
-        Dir initialPath, Attributes:=vbDirectory
+    Dim initDir As String:   initDir = initialPath
+    Dim titleText As String: titleText = dialogTitle
+    '
+    If LenB(titleText) = 0 Then
+        titleText = "Choose Folder"
+    Else
+        titleText = Replace(titleText, """", "'")
     End If
-    Dim retPath
-    If LenB(dialogTitle) = 0 Then dialogTitle = "Choose Folder"
-    retPath = MacScript("choose folder with prompt """ & dialogTitle & """ as string")
-    If Len(retPath) > 0 Then
-        retPath = MacScript("POSIX path of """ & retPath & """")
-        If LenB(retPath) > 0 Then
-            BrowseForFolder = retPath
+    '
+    Dim cmd As String
+    cmd = "choose folder with prompt """ & titleText & """"
+    If LenB(initDir) > 0 Then
+        initDir = BuildPath(initDir, vbNullString)
+        On Error Resume Next
+        Dir initDir, Attributes:=vbDirectory 'Prompt Mac OS to grant access if needed
+        On Error GoTo 0
+        If IsFolder(initDir) Then
+            cmd = cmd & " default location POSIX file """ & Replace(initDir, """", "\""") & """"
         End If
     End If
+    cmd = "return POSIX path of (" & cmd & ") as string"
+    '
+    On Error Resume Next
+    BrowseForFolder = MacScript(cmd)
+    On Error GoTo 0
 #ElseIf Windows Then
     'In case reference to Microsoft Office X.XX Object Library is missing
     Const dialogTypeFolderPicker As Long = 4 'msoFileDialogFolderPicker
     Const actionButton As Long = -1
+    Dim folderPicker As Object
+    Dim app As Object
+    Dim initDir As String
     '
-    With Application.FileDialog(dialogTypeFolderPicker)
-        If LenB(dialogTitle) > 0 Then .Title = dialogTitle
-        If LenB(initialPath) > 0 Then .InitialFileName = BuildPath(initialPath, PATH_SEPARATOR)
-        If LenB(.InitialFileName) = 0 Then
-            Dim app As Object: Set app = Application 'Needs to be late-binded
+    If LenB(initialPath) > 0 Then initDir = BuildPath(initialPath, vbNullString)
+    '
+    On Error Resume Next
+    Set app = Application 'Needs to be late-bound
+    If Not app Is Nothing Then Set folderPicker = app.FileDialog(dialogTypeFolderPicker)
+    On Error GoTo 0
+    '
+    If folderPicker Is Nothing Then
+        Dim shFolder As Object
+        Dim shInit As Variant
+        If LenB(initDir) > 0 Then shInit = initDir Else shInit = 0&
+        On Error Resume Next
+        Set shFolder = CreateObject("Shell.Application").BrowseForFolder( _
+                       0&, dialogTitle, 0&, shInit)
+        If Not shFolder Is Nothing Then BrowseForFolder = shFolder.Self.Path
+        On Error GoTo 0
+        Exit Function
+    End If
+    '
+    With folderPicker
+        If LenB(dialogTitle) > 0 Then .Title = dialogTitle Else .Title = vbNullString
+        If LenB(initDir) > 0 Then
+            .InitialFileName = initDir
+        ElseIf LenB(.InitialFileName) = 0 Then
+            On Error Resume Next
             Select Case app.Name
-                Case "Microsoft Excel": .InitialFileName = GetLocalPath(app.ThisWorkbook.Path, , True)
-                Case "Microsoft Word":  .InitialFileName = GetLocalPath(app.ThisDocument.Path, , True)
+            Case "Microsoft Excel"
+                initDir = GetLocalPath(app.ThisWorkbook.Path, , True)
+            Case "Microsoft Word"
+                initDir = GetLocalPath(DecodeURL(app.ThisDocument.Path), , True)
             End Select
+            On Error GoTo 0
+            If LenB(initDir) > 0 Then .InitialFileName = BuildPath(initDir, vbNullString)
         Else
-            .InitialFileName = BuildPath(.InitialFileName, PATH_SEPARATOR)
+            .InitialFileName = BuildPath(.InitialFileName, vbNullString)
         End If
         If .Show = actionButton Then
             .InitialFileName = .SelectedItems.Item(1)
